@@ -447,7 +447,21 @@ impl Renderer {
             let clip = st.clip.map(|[l, t, r, b]| Rect::new(l * x.w, t * x.h, r * x.w, b * x.h).to_path(0.1));
             ctx.push_layer(clip.as_ref(), None, Some(st.opacity.clamp(0.0, 1.0) as f32), None, None);
         }
+        // SmartArt kept as it came, by the drawing its layout gives.
+        let drawing = match s.drawing.as_ref().map(|d| &d.kind) {
+            Some(ShapeKind::Group { children, child }) => Some((children, child)),
+            _ => None,
+        };
         match &s.kind {
+            ShapeKind::Opaque { .. } if drawing.is_some() => {
+                if let Some((children, child)) = drawing {
+                    let ch = Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                    let gm = m * x.affine().inverse() * deckcraft_geom::group_child_affine(&x, ch);
+                    for c in children {
+                        self.shape(ctx, f, rctx, c, gm, depth + 1);
+                    }
+                }
+            }
             ShapeKind::Group { children, child } => {
                 let ch = Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
                 let gm = parent * deckcraft_geom::group_child_affine(&x, ch);

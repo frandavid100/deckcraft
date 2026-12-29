@@ -1919,6 +1919,8 @@ fn shape_to(s: &deckcraft_model::Shape) -> craft_pptx::Shape {
         tags: s.tags.clone(),
         raw_ext: s.raw_ext.clone(),
         diagram: s.diagram.as_ref().map(diagram_to),
+        // Only shown, never written.
+        drawing: None,
     }
 }
 
@@ -1952,6 +1954,7 @@ fn shape_from(s: craft_pptx::Shape) -> deckcraft_model::Shape {
         tags: s.tags,
         raw_ext: s.raw_ext,
         diagram: s.diagram.map(diagram_from),
+        drawing: s.drawing.map(|d| Box::new(shape_from(*d))),
     }
 }
 

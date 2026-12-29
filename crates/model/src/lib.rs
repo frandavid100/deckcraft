@@ -371,6 +371,10 @@ pub struct Shape {
     /// On a SmartArt group: the diagram's text outline, from which its shapes are regenerated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagram: Option<Diagram>,
+    /// On a SmartArt graphic from a file with no drawing of it: the one its layout gives, as a
+    /// group. Only for showing it: a save writes the graphic as it came.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawing: Option<Box<Shape>>,
 }
 
 /// A SmartArt diagram's data: its layout and its outline of nodes (the Text Pane).
@@ -446,6 +450,7 @@ impl Default for Shape {
             tags: vec![],
             raw_ext: None,
             diagram: None,
+            drawing: None,
         }
     }
 }
