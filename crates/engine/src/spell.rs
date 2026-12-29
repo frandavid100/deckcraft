@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 type Flag = u32;
 
@@ -98,12 +98,39 @@ impl Affix {
     }
 }
 
+/// The prefixes or the suffixes of a dictionary, by the letters each one adds. A Spanish dictionary
+/// has thousands, and a word can only carry those that match its own start or end.
+#[derive(Debug, Default)]
+struct Affixes {
+    by_letters: HashMap<Vec<char>, Vec<Affix>>,
+    /// The letters of the longest one.
+    longest: usize,
+}
+
+impl Affixes {
+    fn push(&mut self, a: Affix) {
+        let letters: Vec<char> = a.add.chars().collect();
+        self.longest = self.longest.max(letters.len());
+        self.by_letters.entry(letters).or_default().push(a);
+    }
+
+    /// The prefixes `w` starts with, those that add nothing included.
+    fn starting<'a>(&'a self, w: &'a [char]) -> impl Iterator<Item = &'a Affix> {
+        (0..=self.longest.min(w.len())).filter_map(|n| self.by_letters.get(w.get(..n)?)).flatten()
+    }
+
+    /// The suffixes `w` ends with, those that add nothing included.
+    fn ending<'a>(&'a self, w: &'a [char]) -> impl Iterator<Item = &'a Affix> {
+        (0..=self.longest.min(w.len())).filter_map(|n| self.by_letters.get(w.get(w.len() - n..)?)).flatten()
+    }
+}
+
 /// A loaded dictionary.
 #[derive(Debug, Default)]
 pub struct Dictionary {
     words: HashMap<String, Vec<Vec<Flag>>>,
-    pfx: Vec<Affix>,
-    sfx: Vec<Affix>,
+    pfx: Affixes,
+    sfx: Affixes,
     try_chars: Vec<char>,
     rep: Vec<(String, String)>,
     word_chars: Vec<char>,
@@ -120,7 +147,13 @@ pub struct Dictionary {
     compound_permit: Option<Flag>,
     compound_min: usize,
     compound_max: usize,
+    /// Suggestions already worked out, by word and number asked for: a document is checked again
+    /// after every edit, and most of its words are the same.
+    suggested: Mutex<HashMap<(String, usize), Vec<String>>>,
 }
+
+/// Words whose suggestions are remembered.
+const MAX_SUGGESTED: usize = 10_000;
 
 fn decode(bytes: &[u8], latin1: bool) -> String {
     if latin1 { bytes.iter().map(|b| char::from(*b)).collect() } else { String::from_utf8_lossy(bytes).into_owned() }
@@ -238,6 +271,7 @@ impl Dictionary {
 
     /// Add `word` (no flags), as a user's own dictionary entry.
     pub fn add_word(&mut self, word: &str) {
+        self.suggested = Mutex::default();
         self.words.entry(word.to_string()).or_default().push(vec![]);
     }
 
@@ -279,7 +313,7 @@ impl Dictionary {
     /// nothing more is already on the word, so a suffix that needs another affix has it
     /// (`work/US` with `SFX S 0 s/N` makes `unworks`, not `works`).
     fn suffixed(&self, w: &[char], extra: &[Flag], cross: bool, completed: bool) -> bool {
-        for s in &self.sfx {
+        for s in self.sfx.ending(w) {
             if (cross && !s.cross) || self.only_in_compound_affix(s) || (self.needs_another_affix(s) && !completed) {
                 continue;
             }
@@ -294,8 +328,11 @@ impl Dictionary {
                 return true;
             }
             // A second suffix whose continuation allows this one (`walk/A` + `ing/B`…).
-            for s2 in &self.sfx {
-                if !s.cont.is_empty() || !s2.cont.contains(&s.flag) || self.only_in_compound_affix(s2) {
+            if !s.cont.is_empty() {
+                continue;
+            }
+            for s2 in self.sfx.ending(&stem) {
+                if !s2.cont.contains(&s.flag) || self.only_in_compound_affix(s2) {
                     continue;
                 }
                 let Some(stem2) = strip_end(&stem, &s2.add, &s2.strip) else { continue };
@@ -341,7 +378,7 @@ impl Dictionary {
         };
         let suffixed = self
             .sfx
-            .iter()
+            .ending(w)
             // At the end of a compound, Hunspell refuses a suffix that adds letters and may only be
             // used inside compounds; a zero-length one is accepted.
             .filter(|s| if pos == Pos::Last { s.add.is_empty() || !self.only_in_compound_affix(s) } else { permit(s) })
@@ -349,7 +386,7 @@ impl Dictionary {
         suffixed
             || self
                 .pfx
-                .iter()
+                .starting(w)
                 .filter(|p| pos == Pos::First || permit(p))
                 .any(|p| strip_start(w, &p.add, &p.strip).is_some_and(|stem| p.cond_ok(&stem, true) && fits(p, &stem, false)))
     }
@@ -399,7 +436,7 @@ impl Dictionary {
         if self.suffixed(&w, &[], false, false) {
             return true;
         }
-        for p in &self.pfx {
+        for p in self.pfx.starting(&w) {
             if self.only_in_compound_affix(p) {
                 continue;
             }
@@ -491,6 +528,21 @@ impl Dictionary {
         if word.chars().count() > MAX_SUGGEST_CHARS {
             return vec![];
         }
+        let key = (word.to_string(), n);
+        let known = self.suggested.lock().unwrap_or_else(PoisonError::into_inner).get(&key).cloned();
+        if let Some(v) = known {
+            return v;
+        }
+        let found = self.find_suggestions(word, n);
+        let mut all = self.suggested.lock().unwrap_or_else(PoisonError::into_inner);
+        if all.len() >= MAX_SUGGESTED {
+            all.clear();
+        }
+        all.insert(key, found.clone());
+        found
+    }
+
+    fn find_suggestions(&self, word: &str, n: usize) -> Vec<String> {
         let cap = word.chars().next().is_some_and(char::is_uppercase);
         let upper = word.chars().count() > 1 && word.chars().any(char::is_uppercase) && !word.chars().any(char::is_lowercase);
         let lower = if upper || (cap && word.chars().skip(1).all(|c| !c.is_uppercase())) { word.to_lowercase() } else { word.to_string() };
@@ -498,7 +550,8 @@ impl Dictionary {
         let mut out: Vec<String> = vec![];
         let mut seen = HashSet::new();
         let mut push = |s: String, out: &mut Vec<String>| {
-            if s == lower {
+            // The best `n` are found: the rest of the variants need no check.
+            if out.len() >= n || s == lower {
                 return;
             }
             // Checked in capitals, so a KEEPCASE entry ("NASA") is offered for an all-caps word.
@@ -546,7 +599,6 @@ impl Dictionary {
         for i in 1..w.len() {
             push(format!("{} {}", s(&w[..i]), s(&w[i..])), &mut out);
         }
-        out.truncate(n);
         if cap && !upper {
             out = out.into_iter().map(|x| capitalise(&x)).collect();
         }
@@ -1091,6 +1143,32 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         assert!(d.suggest("foto", 5).contains(&"photo".to_string()));
         assert!(d.suggest("Slidse", 5).contains(&"Slides".to_string()));
         assert!(d.suggest("workingslides", 5).contains(&"working slides".to_string()));
+    }
+
+    /// A Spanish dictionary has thousands of suffixes, and every variant of the word was checked
+    /// against all of them: a second or more for each misspelling.
+    #[test]
+    fn a_word_added_later_is_suggested_too() {
+        let mut d = Dictionary::parse(b"SET UTF-8\nTRY abcrt\n", b"1\ncar\n");
+        assert_eq!(d.suggest("caz", 5), ["car"]);
+        assert_eq!(d.suggest("caz", 5), ["car"], "remembered");
+        d.add_word("cat");
+        let now = d.suggest("caz", 5);
+        assert!(now.contains(&"cat".to_string()) && now.contains(&"car".to_string()), "{now:?}");
+    }
+
+    #[test]
+    fn suggestions_are_quick_with_thousands_of_suffixes() {
+        let mut aff = String::from("SET UTF-8\nTRY esianrtolcdugmphbyfvkwzxjq\nSFX A Y 400000\n");
+        for i in 0..400_000u32 {
+            let end: String = (0..4).map(|k| char::from(b'a' + u8::try_from(i / 26u32.pow(k) % 26).unwrap())).collect();
+            aff.push_str(&format!("SFX A 0 {end} .\n"));
+        }
+        let d = Dictionary::parse(aff.as_bytes(), b"1\npresentation/A\n");
+        let start = std::time::Instant::now();
+        assert_eq!(d.suggest("presentatoin", 5), ["presentation"]);
+        assert_eq!(d.suggest("presentatoinbaaa", 5), ["presentationbaaa"]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
     }
 
     /// An affix header can claim billions of records; parsing stops where the file does.
