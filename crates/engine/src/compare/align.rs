@@ -48,6 +48,7 @@ pub fn align(cur: &Presentation, rev: &mut Presentation) {
         rename(&mut slide.shapes, &shapes, 0);
         crate::cmd::reuse::remap_connectors(&mut slide.shapes, &shapes, 0);
         crate::cmd::reuse::relink_shapes(None, &mut slide.shapes, &slides, &mut 0, 0);
+        crate::cmd::edit::remap_timing(slide, &shapes);
         for a in &mut slide.animations {
             follow(&mut a.shape, &shapes);
             if let Some(t) = &mut a.trigger {

@@ -453,6 +453,7 @@ pub fn adopt(doc: &mut Presentation, rev: &Presentation, slide: &Slide, replacin
             *m = *n;
         }
     });
+    crate::cmd::edit::remap_timing(&mut sl, &id_map);
     for a in &mut sl.animations {
         if let Some(n) = id_map.get(&a.shape) {
             a.shape = *n;

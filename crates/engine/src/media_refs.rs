@@ -226,6 +226,11 @@ macro_rules! walkers {
                     f(id);
                 }
             }
+            if let Some(t) = &$($m)? s.timing {
+                for (_, _, id) in &$($m)? t.media {
+                    f(id);
+                }
+            }
             text(&$($m)? s.notes, f);
         }
 

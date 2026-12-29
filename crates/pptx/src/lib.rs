@@ -801,16 +801,6 @@ fn check_table_caps(p: &Presentation) -> Result<(), PptxError> {
     Ok(())
 }
 
-fn media_needs_timing(clip: &deckcraft_model::MediaClip) -> bool {
-    clip.autoplay
-        || (clip.volume - 1.0).abs() > 1e-6
-        || clip.hide_while_not_playing
-        || clip.loop_play
-        || clip.rewind
-        || clip.play_across_slides
-        || (clip.video && clip.full_screen)
-}
-
 fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) {
     let mut used = std::collections::HashSet::new();
     let mut max = 1u32;
@@ -832,18 +822,6 @@ fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) 
     });
 }
 
-fn collect_export_media(shapes: &[Shape]) -> Vec<(u32, &deckcraft_model::MediaClip)> {
-    let mut media = Vec::new();
-    assign_spids(shapes, |spid, s| {
-        if let ShapeKind::Media(clip) = &s.kind
-            && media_needs_timing(clip)
-        {
-            media.push((spid, clip));
-        }
-    });
-    media
-}
-
 fn collect_grp_fill_pic_spids(shapes: &[Shape]) -> std::collections::HashSet<u32> {
     let mut spids = std::collections::HashSet::new();
     assign_spids(shapes, |spid, s| {
@@ -854,82 +832,6 @@ fn collect_grp_fill_pic_spids(shapes: &[Shape]) -> std::collections::HashSet<u32
         }
     });
     spids
-}
-
-fn write_media_node(w: &mut craft_xml::Writer, id: &mut u32, spid: u32, clip: &deckcraft_model::MediaClip) {
-    let tag = if clip.video { "p:video" } else { "p:audio" };
-    let mut t = w.tag(tag);
-    if clip.video && clip.full_screen {
-        t = t.attr("fullScrn", "1");
-    }
-    t.open();
-    let vol = (clip.volume.clamp(0.0, 1.0) * 100_000.0).round() as u32;
-    let mut cm = w.tag("p:cMediaNode").attr("vol", vol);
-    if clip.volume <= 1e-6 {
-        cm = cm.attr("mute", "1");
-    }
-    if clip.hide_while_not_playing {
-        cm = cm.attr("showWhenStopped", "0");
-    }
-    if clip.play_across_slides {
-        cm = cm.attr("numSld", "999");
-    }
-    cm.open();
-    *id = id.saturating_add(1);
-    let mut ctn = w.tag("p:cTn").attr("id", *id).attr("fill", if clip.rewind { "remove" } else { "hold" }).attr("display", "0");
-    if clip.loop_play {
-        ctn = ctn.attr("repeatCount", "indefinite");
-    }
-    ctn.open();
-    w.open("p:stCondLst", &[]);
-    w.tag("p:cond").attr("delay", if clip.autoplay { "0" } else { "indefinite" }).empty();
-    w.close();
-    w.close();
-    w.open("p:tgtEl", &[]);
-    w.tag("p:spTgt").attr("spid", spid).empty();
-    w.close();
-    w.close();
-    w.close();
-}
-
-fn max_ctn_id(e: &craft_xml::El, max_id: &mut u32, depth: usize) {
-    if depth > 64 {
-        return;
-    }
-    if e.is(craft_xml::Local("cTn"))
-        && let Some(id) = e.attr_local("id").and_then(craft_xml::value::to_u32_lossy)
-    {
-        *max_id = (*max_id).max(id);
-    }
-    for c in e.elements() {
-        max_ctn_id(c, max_id, depth + 1);
-    }
-}
-
-fn patch_slide_media_timing(xml_bytes: &[u8], media: &[(u32, &deckcraft_model::MediaClip)]) -> Vec<u8> {
-    let Ok(mut xml) = String::from_utf8(xml_bytes.to_vec()) else {
-        return xml_bytes.to_vec();
-    };
-    let mut next_id = 1u32;
-    if let Ok(el) = craft_drawingml::xmlx::parse(xml_bytes) {
-        max_ctn_id(&el, &mut next_id, 0);
-    }
-    let mut w = craft_xml::Writer::new();
-    for &(spid, clip) in media {
-        write_media_node(&mut w, &mut next_id, spid, clip);
-    }
-    let nodes = w.finish();
-    if let Some(tn_end) = xml.rfind("</p:tnLst>")
-        && let Some(pos) = xml[..tn_end].rfind("</p:childTnLst>")
-    {
-        xml.insert_str(pos, &nodes);
-    } else if let Some(pos) = xml.rfind("</p:sld>") {
-        let timing = format!(
-            r#"<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>{nodes}</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#
-        );
-        xml.insert_str(pos, &timing);
-    }
-    xml.into_bytes()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1065,11 +967,9 @@ fn patch_large_geom_adjs(xml_bytes: &[u8], adjs: &[(u32, &[f64])]) -> Vec<u8> {
 }
 
 fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, PptxError> {
-    let slide_media: Vec<Vec<(u32, &deckcraft_model::MediaClip)>> = p.slides.iter().map(|s| collect_export_media(&s.shapes)).collect();
     let slide_grp_pics: Vec<std::collections::HashSet<u32>> = p.slides.iter().map(|s| collect_grp_fill_pic_spids(&s.shapes)).collect();
     let slide_adjs: Vec<Vec<(u32, &[f64])>> = p.slides.iter().map(|s| collect_large_geom_adjs(&s.shapes)).collect();
-    if slide_media.iter().all(Vec::is_empty) && slide_grp_pics.iter().all(std::collections::HashSet::is_empty) && slide_adjs.iter().all(Vec::is_empty)
-    {
+    if slide_grp_pics.iter().all(std::collections::HashSet::is_empty) && slide_adjs.iter().all(Vec::is_empty) {
         return Ok(bytes);
     }
     let pkg = craft_opc::Package::open(&bytes, &craft_pptx::LIMITS).map_err(|e| PptxError::Write(e.to_string()))?;
@@ -1082,17 +982,16 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
         && let Some(list) = pres_el.child(craft_xml::Local("sldIdLst"))
     {
         for (i, s) in list.children(craft_xml::Local("sldId")).enumerate() {
-            let media = slide_media.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let grp_pics = slide_grp_pics.get(i);
             let adjs = slide_adjs.get(i).map(Vec::as_slice).unwrap_or(&[]);
             let need_grp = grp_pics.is_some_and(|g| !g.is_empty());
-            if media.is_empty() && !need_grp && adjs.is_empty() {
+            if !need_grp && adjs.is_empty() {
                 continue;
             }
             if let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid))
                 && let Some(sb) = pkg.get(target)
             {
-                let mut patched = if media.is_empty() { sb.to_vec() } else { patch_slide_media_timing(sb, media) };
+                let mut patched = sb.to_vec();
                 if let Some(g) = grp_pics
                     && !g.is_empty()
                 {

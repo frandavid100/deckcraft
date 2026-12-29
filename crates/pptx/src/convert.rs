@@ -1997,6 +1997,11 @@ fn slide_to(s: &deckcraft_model::Slide) -> craft_pptx::Slide {
         show_master_shapes: s.show_master_shapes,
         transition: s.transition.as_ref().map(transition_to),
         animations: s.animations.iter().map(animation_to).collect(),
+        timing: s.timing.as_ref().map(|t| craft_pptx::KeptTiming {
+            xml: t.xml.clone(),
+            shapes: t.shapes.iter().map(|(i, s)| (*i, shape_id_to(*s))).collect(),
+            media: t.media.iter().map(|(i, k, m)| (i.clone(), k.clone(), media_id_to(*m))).collect(),
+        }),
         notes: text_body_to(&s.notes),
         has_notes_slide: s.has_notes_slide,
         comments: s.comments.iter().map(comment_to).collect(),
@@ -2017,6 +2022,11 @@ fn slide_from(s: craft_pptx::Slide) -> deckcraft_model::Slide {
         show_master_shapes: s.show_master_shapes,
         transition: s.transition.map(transition_from),
         animations: s.animations.into_iter().map(animation_from).collect(),
+        timing: s.timing.map(|t| deckcraft_model::KeptTiming {
+            xml: t.xml,
+            shapes: t.shapes.into_iter().map(|(i, s)| (i, shape_id_from(s))).collect(),
+            media: t.media.into_iter().map(|(i, k, m)| (i, k, media_id_from(m))).collect(),
+        }),
         notes: text_body_from(s.notes),
         has_notes_slide: s.has_notes_slide,
         comments: s.comments.into_iter().map(comment_from).collect(),

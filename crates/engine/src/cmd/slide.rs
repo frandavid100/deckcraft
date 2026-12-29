@@ -234,6 +234,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             // Animations follow the new shape ids, triggers included.
             let map = super::edit::reid("slide.duplicate", doc, &mut copy.shapes)?;
             super::edit::remap_animations(&mut copy.animations, &map);
+            super::edit::remap_timing(&mut copy, &map);
             super::edit::remap_comments(&mut copy.comments, &map);
             if joins { &mut joining } else { &mut loose }.push(copy);
         }

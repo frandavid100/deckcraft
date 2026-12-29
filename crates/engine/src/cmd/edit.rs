@@ -275,6 +275,13 @@ pub(crate) fn remap_animations(anims: &mut Vec<deckcraft_model::Animation>, map:
     });
 }
 
+/// The same for the timing tree the animations were read from.
+pub(crate) fn remap_timing(slide: &mut deckcraft_model::Slide, map: &HashMap<ShapeId, ShapeId>) {
+    for (_, s) in slide.timing.iter_mut().flat_map(|t| &mut t.shapes) {
+        *s = map.get(s).copied().unwrap_or(*s);
+    }
+}
+
 /// Point copied comments, and their replies, at the copies of their shapes (`map`: old → new);
 /// an anchor whose shape was not copied is cleared.
 pub(crate) fn remap_comments(comments: &mut [deckcraft_model::Comment], map: &HashMap<ShapeId, ShapeId>) {
@@ -371,6 +378,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
                 sl.id = SlideId(doc.alloc_id().ok_or_else(|| bad("edit.paste", NO_ID_SPACE))?);
                 let map = reid("edit.paste", doc, &mut sl.shapes)?;
                 remap_animations(&mut sl.animations, &map);
+                remap_timing(&mut sl, &map);
                 remap_comments(&mut sl.comments, &map);
                 crate::media_refs::visit_mut::slide(&mut sl, &mut remap_media(&media));
                 if doc.layout(sl.layout).is_none() {

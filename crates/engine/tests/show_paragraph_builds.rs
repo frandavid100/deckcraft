@@ -208,7 +208,9 @@ fn paragraph_effects_save_as_powerpoint_writes_them_and_read_back_unchanged() {
         let e2 = effect(ids, body, Some(2), "clickEffect");
         vec![click(ids, &[e0, ep]), click(ids, &[e1]), click(ids, &[e2])]
     });
-    let pres = deckcraft_pptx::import(&bytes).expect("import");
+    let mut pres = deckcraft_pptx::import(&bytes).expect("import");
+    // Written anew, not as they were read.
+    std::sync::Arc::make_mut(&mut pres.slides[0]).timing = None;
     let saved = deckcraft_pptx::export(&pres).expect("export");
     let xml = slide_xml(&saved);
     let body = spid(&xml, "Body");

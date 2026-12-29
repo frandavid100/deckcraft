@@ -478,6 +478,40 @@ pub fn animation_info(effect: &str, class: AnimClass) -> Option<&'static (&'stat
     ANIMATIONS.iter().find(|a| a.0 == effect && a.2 == class).or_else(|| ANIMATIONS.iter().find(|a| a.0 == effect))
 }
 
+/// Is this an effect the show plays and a save writes the way PowerPoint does? The rest (a preset
+/// without a name here, or one that is only approximated) are safe while their kind isn't changed:
+/// a save writes them back as they were read.
+pub fn animation_known(a: &Animation) -> bool {
+    let named = match a.preset_id {
+        // Float Down has its own preset.
+        Some(47) if matches!(a.effect.as_str(), "float" | "floatOut") => true,
+        Some(p) => ANIMATIONS.iter().any(|i| i.0 == a.effect && i.2 == a.class && i.3 == p),
+        None => ANIMATIONS.iter().any(|i| i.0 == a.effect && i.2 == a.class),
+    };
+    match a.class {
+        AnimClass::Path | AnimClass::Media => true,
+        AnimClass::Emphasis => named && matches!(a.effect.as_str(), "pulse" | "spin" | "growShrink" | "colorPulse" | "darken" | "desaturate"),
+        AnimClass::Entrance | AnimClass::Exit => {
+            named
+                && !matches!(
+                    a.effect.as_str(),
+                    "grow"
+                        | "shrinkTurn"
+                        | "swivel"
+                        | "swivelOut"
+                        | "bounce"
+                        | "bounceOut"
+                        | "expand"
+                        | "contract"
+                        | "rise"
+                        | "sinkDown"
+                        | "spinner"
+                        | "spinnerOut"
+                )
+        }
+    }
+}
+
 /// The path of a motion-path preset beyond Lines, Arcs, Turns, Shapes and Loops, in slide
 /// fractions from the shape's position (our path syntax: `M`, `L`, `Z`, ending in `E`).
 /// `None` for an effect that isn't one of these presets.
@@ -624,6 +658,17 @@ pub fn preset_path(effect: &str) -> Option<String> {
 #[cfg(test)]
 mod option_label_tests {
     use super::*;
+
+    #[test]
+    fn only_effects_written_as_powerpoint_does_are_known() {
+        let a = |class, effect: &str, preset_id| Animation { class, effect: effect.into(), preset_id, ..Default::default() };
+        assert!(animation_known(&a(AnimClass::Entrance, "wipe", Some(22))));
+        assert!(animation_known(&a(AnimClass::Exit, "floatOut", Some(47))));
+        assert!(animation_known(&a(AnimClass::Emphasis, "pulse", None)));
+        // A preset without a name reads as a fade; Bounce is only approximated.
+        assert!(!animation_known(&a(AnimClass::Entrance, "fade", Some(25))));
+        assert!(!animation_known(&a(AnimClass::Entrance, "bounce", Some(26))));
+    }
 
     #[test]
     fn transition_option_labels() {
