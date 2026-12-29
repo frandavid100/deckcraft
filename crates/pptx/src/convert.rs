@@ -1919,8 +1919,8 @@ fn shape_to(s: &deckcraft_model::Shape) -> craft_pptx::Shape {
         tags: s.tags.clone(),
         raw_ext: s.raw_ext.clone(),
         diagram: s.diagram.as_ref().map(diagram_to),
-        // Only shown, never written.
-        drawing: None,
+        // Of SmartArt, only shown and never written; of an equation, written as its picture.
+        drawing: s.drawing.as_ref().filter(|_| matches!(s.kind, deckcraft_model::ShapeKind::Shape)).map(|d| Box::new(shape_to(d))),
     }
 }
 
