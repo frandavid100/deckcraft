@@ -642,6 +642,9 @@ pub struct Slide {
     /// Whether the slide has an associated notes slide even if its text is empty.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_notes_slide: bool,
+    /// The notes page `notes` is written on, when the file has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes_page: Option<Box<NotesPage>>,
     pub comments: Vec<Comment>,
     /// `clrMapOvr`: a colour map replacing the layout's or master's (`bg1`→`dk1`…); None follows
     /// the layout.
@@ -668,6 +671,26 @@ pub struct KeptTiming {
     pub media: Vec<(String, String, MediaId)>,
 }
 
+/// A slide's notes page around its text: the picture of the slide, the page number, header, footer
+/// and date, and whatever else was put on the page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NotesPage {
+    /// The body placeholder has no paragraphs here: they are the slide's `notes`.
+    pub shapes: Vec<Shape>,
+    pub background: Option<Background>,
+    pub show_master_shapes: bool,
+    /// `clrMapOvr`; None follows the notes master.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_map: Option<Vec<(String, String)>>,
+}
+
+impl Default for NotesPage {
+    fn default() -> Self {
+        NotesPage { shapes: vec![], background: None, show_master_shapes: true, color_map: None }
+    }
+}
+
 impl Default for Slide {
     fn default() -> Self {
         Slide {
@@ -683,6 +706,7 @@ impl Default for Slide {
             timing: None,
             notes: TextBody::default(),
             has_notes_slide: false,
+            notes_page: None,
             comments: vec![],
             color_map: None,
             tags: vec![],

@@ -761,6 +761,9 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
             let imported = doc.masters.iter().skip(first_imported_master).any(|m| m.layouts.iter().any(|l| l.id == sl.layout));
             let ctx = if imported { resolve::Ctx::for_slide(doc, sl) } else { None };
             relink_shapes(ctx.as_ref(), &mut sl.shapes, &slide_map, &mut lost_links, 0);
+            if let Some(n) = &mut sl.notes_page {
+                relink_shapes(None, &mut n.shapes, &slide_map, &mut 0, 0);
+            }
             relink_text(&mut sl.notes, &[], false, &slide_map, &mut lost_links);
         }
         for index in first_imported_master..doc.masters.len() {

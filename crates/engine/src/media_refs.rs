@@ -212,7 +212,7 @@ macro_rules! walkers {
             }
         }
 
-        /// A slide: shapes, background, transition and animation sounds, notes.
+        /// A slide: shapes, background, transition and animation sounds, notes and their page.
         pub fn slide(s: &$($m)? Slide, f: &mut F) {
             shapes(&$($m)? s.shapes, f);
             background(&$($m)? s.background, f);
@@ -232,6 +232,10 @@ macro_rules! walkers {
                 }
             }
             text(&$($m)? s.notes, f);
+            if let Some(n) = &$($m)? s.notes_page {
+                shapes(&$($m)? n.shapes, f);
+                background(&$($m)? n.background, f);
+            }
         }
 
         pub fn layout(l: &$($m)? Layout, f: &mut F) {

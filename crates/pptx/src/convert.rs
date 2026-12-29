@@ -2015,6 +2015,14 @@ fn slide_to(s: &deckcraft_model::Slide) -> craft_pptx::Slide {
         }),
         notes: text_body_to(&s.notes),
         has_notes_slide: s.has_notes_slide,
+        notes_page: s.notes_page.as_ref().map(|n| {
+            Box::new(craft_pptx::NotesPage {
+                shapes: n.shapes.iter().map(shape_to).collect(),
+                background: n.background.as_ref().map(background_to),
+                show_master_shapes: n.show_master_shapes,
+                color_map: n.color_map.clone(),
+            })
+        }),
         comments: s.comments.iter().map(comment_to).collect(),
         color_map: s.color_map.clone(),
         tags: s.tags.clone(),
@@ -2040,6 +2048,14 @@ fn slide_from(s: craft_pptx::Slide) -> deckcraft_model::Slide {
         }),
         notes: text_body_from(s.notes),
         has_notes_slide: s.has_notes_slide,
+        notes_page: s.notes_page.map(|n| {
+            Box::new(deckcraft_model::NotesPage {
+                shapes: n.shapes.into_iter().map(shape_from).collect(),
+                background: n.background.map(background_from),
+                show_master_shapes: n.show_master_shapes,
+                color_map: n.color_map,
+            })
+        }),
         comments: s.comments.into_iter().map(comment_from).collect(),
         color_map: s.color_map,
         tags: s.tags,
