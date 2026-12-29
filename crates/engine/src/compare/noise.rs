@@ -82,6 +82,10 @@ fn kept(a: Option<&Value>, b: Option<&Value>) -> bool {
     let list = |v: Option<&Value>| -> Vec<Value> {
         let mut v = v.and_then(Value::as_array).cloned().unwrap_or_default();
         for o in v.iter_mut().filter_map(Value::as_object_mut) {
+            // The links between those parts only say their names; what they lead to is here too.
+            if o.get("name").and_then(Value::as_str).is_some_and(|n| n.ends_with(".rels")) {
+                o.remove("data");
+            }
             for name in ["name", "part", "target", "id"] {
                 o.remove(name);
             }
@@ -159,6 +163,10 @@ mod tests {
             (
                 json!({"kept": {"parts": [{"name": "ppt/charts/colors1.xml", "data": "x"}]}}),
                 json!({"kept": {"parts": [{"name": "ppt/charts/kept2.xml", "data": "x"}]}}),
+            ),
+            (
+                json!({"kept": {"parts": [{"name": "ppt/drawings/_rels/drawing1.xml.rels", "data": "image1.png"}]}}),
+                json!({"kept": {"parts": [{"name": "ppt/drawings/_rels/kept1.xml.rels", "data": "kept2.png"}]}}),
             ),
         ] {
             assert!(same(&a, &b, ""), "{a}\n{b}");
