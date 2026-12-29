@@ -373,6 +373,9 @@ pub struct Shape {
     pub diagram: Option<Diagram>,
     /// On a SmartArt graphic from a file with no drawing of it: the one its layout gives, as a
     /// group. Only for showing it: a save writes the graphic as it came.
+    ///
+    /// On a shape with an equation: the picture of the whole shape that the file has, as a shape
+    /// filled with it, whose text and size are those it is a picture of.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawing: Option<Box<Shape>>,
 }
@@ -456,6 +459,14 @@ impl Default for Shape {
 }
 
 impl Shape {
+    /// The picture the file has of this shape with an equation, while the shape still has the text
+    /// and the size it shows.
+    pub fn equation_picture(&self) -> Option<&style::Fill> {
+        let d = self.drawing.as_deref().filter(|_| matches!(self.kind, ShapeKind::Shape))?;
+        let size = |s: &Shape| s.xfrm.map(|x| (x.w, x.h));
+        d.fill.as_ref().filter(|_| d.text == self.text && size(d) == size(self))
+    }
+
     /// A stand-in shape for laying out one table cell's `body`: a table, so the cell's text takes
     /// the master's other-text style as PowerPoint's does.
     pub fn table_cell(body: text::TextBody) -> Shape {

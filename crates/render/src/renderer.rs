@@ -447,6 +447,16 @@ impl Renderer {
             let clip = st.clip.map(|[l, t, r, b]| Rect::new(l * x.w, t * x.h, r * x.w, b * x.h).to_path(0.1));
             ctx.push_layer(clip.as_ref(), None, Some(st.opacity.clamp(0.0, 1.0) as f32), None, None);
         }
+        // An equation, by the picture the file has of it, unless its text is being typed or moves on
+        // its own.
+        let typed = f.opts.skip_text == Some(s.id) || f.opts.editing_text == Some(s.id) || !st.paras.is_empty();
+        let pictured = s.equation_picture().filter(|_| !typed).map(|fill| {
+            // Not empty, or a placeholder would show its prompt.
+            let mut blank = TextBody::from_text(" ");
+            blank.paragraphs.iter_mut().for_each(|p| p.props.bullet = Some(deckcraft_model::text::Bullet::None));
+            Shape { fill: Some(fill.clone()), text: Some(blank), drawing: None, ..s.clone() }
+        });
+        let s = pictured.as_ref().unwrap_or(s);
         // SmartArt kept as it came, by the drawing its layout gives.
         let drawing = match s.drawing.as_ref().map(|d| &d.kind) {
             Some(ShapeKind::Group { children, child }) => Some((children, child)),

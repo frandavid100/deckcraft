@@ -2266,7 +2266,9 @@ fn text_in_a_missing_symbol_font_draws_its_symbols() {
 #[test]
 fn symbol_codes_have_their_own_look_alikes() {
     let face = FontDb::global().face("Inter", "Regular");
-    for (font, code, c) in [("Symbol", '\u{B6}', '∂'), ("Symbol", 'D', 'Δ'), ("Symbol", '-', '−'), ("Symbol", '\u{A7}', '♣'), ("Wingdings", '\u{A8}', '□')] {
+    for (font, code, c) in
+        [("Symbol", '\u{B6}', '∂'), ("Symbol", 'D', 'Δ'), ("Symbol", '-', '−'), ("Symbol", '\u{A7}', '♣'), ("Wingdings", '\u{A8}', '□')]
+    {
         assert_eq!(symbol_char(&face, font, code), Some(c), "{font} {code:?}");
         assert_eq!(map_symbol_bullet(&code.to_string(), Some(font)), c.to_string(), "{font} {code:?}");
     }
