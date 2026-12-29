@@ -423,7 +423,7 @@ impl ShowState {
                 return LinkJump::Show(self.goto(pres, i));
             }
             // Programs and media actions aren't followed.
-            Action::Program { .. } | Action::PlayMedia => None,
+            Action::Program { .. } | Action::PlayMedia | Action::NoAction => None,
         };
         match target {
             Some(i) => LinkJump::Show(self.goto(pres, i)),

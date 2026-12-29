@@ -671,6 +671,7 @@ fn action_to(a: &dm_text::Action) -> cd_text::Action {
         dm_text::Action::CustomShow { name, returns } => cd_text::Action::CustomShow { name: name.clone(), returns: *returns },
         dm_text::Action::Program { path } => cd_text::Action::Program { path: path.clone() },
         dm_text::Action::PlayMedia => cd_text::Action::PlayMedia,
+        dm_text::Action::NoAction => cd_text::Action::NoAction,
     }
 }
 
@@ -687,6 +688,7 @@ fn action_from(a: cd_text::Action) -> dm_text::Action {
         cd_text::Action::CustomShow { name, returns } => dm_text::Action::CustomShow { name, returns },
         cd_text::Action::Program { path } => dm_text::Action::Program { path },
         cd_text::Action::PlayMedia => dm_text::Action::PlayMedia,
+        cd_text::Action::NoAction => dm_text::Action::NoAction,
     }
 }
 
