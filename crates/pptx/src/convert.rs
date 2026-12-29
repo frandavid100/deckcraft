@@ -78,7 +78,7 @@ fn color_ref_to(c: &dm_style::ColorRef) -> cd_style::ColorRef {
     cd_style::ColorRef { base: color_base_to(&c.base), mods: c.mods.clone() }
 }
 
-fn color_ref_from(c: cd_style::ColorRef) -> dm_style::ColorRef {
+pub(crate) fn color_ref_from(c: cd_style::ColorRef) -> dm_style::ColorRef {
     dm_style::ColorRef { base: color_base_from(c.base), mods: c.mods }
 }
 
@@ -218,7 +218,7 @@ fn fill_to(f: &dm_style::Fill) -> cd_style::Fill {
     }
 }
 
-fn fill_from(f: cd_style::Fill) -> dm_style::Fill {
+pub(crate) fn fill_from(f: cd_style::Fill) -> dm_style::Fill {
     match f {
         cd_style::Fill::None => dm_style::Fill::None,
         cd_style::Fill::Solid { color } => dm_style::Fill::Solid { color: color_ref_from(color) },
@@ -267,7 +267,7 @@ fn line_to(l: &dm_style::Line) -> cd_style::Line {
     }
 }
 
-fn line_from(l: cd_style::Line) -> dm_style::Line {
+pub(crate) fn line_from(l: cd_style::Line) -> dm_style::Line {
     dm_style::Line {
         fill: l.fill.map(fill_from),
         width: l.width,
@@ -1358,6 +1358,8 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         if !raw.contains(cd_chart::write::NS_CX) {
             let mut back = chart_from(parsed.clone());
             back.kept = c.kept.clone();
+            // Worked out from `raw` and `kept`, which are the same.
+            back.drawn_as = c.drawn_as.clone();
             if back == *c {
                 out.verbatim = true;
                 return out;
@@ -1408,6 +1410,7 @@ fn read_chart_line(raw: &str) -> Option<dm_style::Line> {
 }
 
 fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
+    let look = if c.verbatim { None } else { crate::chart_look::read(&c) };
     let mut out = dm_chart::Chart {
         kind: chart_type_from(c.kind),
         title: c.title,
@@ -1456,9 +1459,11 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         bin_count: c.bin_count,
         bin_size: c.bin_size,
         raw: c.raw,
+        drawn_as: None,
         verbatim: c.verbatim,
         kept: chart_kept_from(c.kept),
     };
+    out.drawn_as = look.map(Box::new);
     if let Some(raw) = &out.raw {
         apply_series_dlbls_delete(raw, out.series.iter_mut().map(|s| &mut s.data_labels));
         out.chart_line = read_chart_line(raw);

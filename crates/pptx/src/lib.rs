@@ -9,6 +9,7 @@
 
 mod audio;
 mod cfb;
+mod chart_look;
 mod convert;
 mod xml;
 

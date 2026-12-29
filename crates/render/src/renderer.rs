@@ -411,6 +411,19 @@ impl Renderer {
         }
     }
 
+    /// What was drawn over the chart in `s`, which follows its size and keeps the size of its text.
+    fn over_chart(&mut self, ctx: &mut RenderContext, f: &Frame, rctx: &Ctx, s: &Shape, m: Affine, depth: usize) {
+        let (Some(ShapeKind::Group { children, child }), Some(x)) = (s.drawing.as_ref().map(|d| &d.kind), s.xfrm) else { return };
+        let (kx, ky) = (x.w / child.w.max(1e-6), x.h / child.h.max(1e-6));
+        for o in children {
+            let mut o = o.clone();
+            if let Some(b) = &mut o.xfrm {
+                *b = deckcraft_model::Xfrm { x: b.x * kx, y: b.y * ky, w: b.w * kx, h: b.h * ky, ..*b };
+            }
+            self.shape(ctx, f, rctx, &o, m, depth + 1);
+        }
+    }
+
     fn shape_at(&mut self, ctx: &mut RenderContext, f: &Frame, rctx: &Ctx, s: &Shape, parent: Affine, depth: usize) {
         if depth > 32 || (s.hidden && !f.opts.show_hidden) || self.skipped(f.opts.skip, s.id) {
             return;
@@ -528,7 +541,8 @@ impl Renderer {
             }
             ShapeKind::Chart(c) => {
                 self.track(m, Rect::new(0.0, 0.0, x.w, x.h));
-                chart::draw(ctx, rctx, c, m, x.w, x.h)
+                chart::draw(ctx, rctx, c, m, x.w, x.h);
+                self.over_chart(ctx, f, rctx, s, m, depth);
             }
             ShapeKind::Ink { strokes } => {
                 for sk in strokes {

@@ -10,6 +10,8 @@
 mod bevel;
 mod camera;
 mod chart;
+mod chart3d;
+mod chart_text;
 mod chartex;
 mod colr;
 mod extrude;
@@ -23,6 +25,7 @@ mod morph_path;
 mod morph_text;
 mod paint;
 mod pattern;
+mod pie;
 
 mod pathgrad;
 mod placed;
@@ -100,6 +103,8 @@ mod tests_effect_holes;
 #[cfg(test)]
 mod tests_placed_group;
 
+#[cfg(test)]
+mod tests_chart_look;
 #[cfg(test)]
 mod tests_drawing;
 

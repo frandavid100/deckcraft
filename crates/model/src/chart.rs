@@ -160,6 +160,17 @@ impl TrendlineType {
             TrendlineType::Power => "power",
         }
     }
+    /// How the legend calls one without a name of its own.
+    pub fn english(self) -> &'static str {
+        match self {
+            TrendlineType::Exp => "Expon.",
+            TrendlineType::Linear => "Linear",
+            TrendlineType::Log => "Log.",
+            TrendlineType::MovingAvg => "Moving average",
+            TrendlineType::Poly => "Poly.",
+            TrendlineType::Power => "Power",
+        }
+    }
     pub fn from_xml(s: &str) -> Option<Self> {
         Some(match s {
             "exp" => TrendlineType::Exp,
@@ -399,6 +410,9 @@ pub struct Chart {
     /// Original chart XML part kept for round-trip of unmodelled options.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+    /// How `raw` asks for the chart to be drawn, beyond the fields above: see [`Chart::look`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawn_as: Option<Box<crate::chart_look::ChartLook>>,
     /// The chart was too large to model: `raw` and `kept` are written back unchanged on save.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub verbatim: bool,
@@ -512,6 +526,7 @@ impl Default for Chart {
             bin_count: None,
             bin_size: None,
             raw: None,
+            drawn_as: None,
             verbatim: false,
             kept: ChartKept::default(),
         }
@@ -767,6 +782,13 @@ impl Chart {
         let axis = if self.on_secondary(s) { &self.y2_format } else { &self.y_format };
         let code = s.number_format.as_ref().or(axis.as_ref());
         crate::numfmt::format(code.map_or("General", String::as_str), v, self.lang.as_deref())
+    }
+
+    /// The file's look, while the part it comes from is kept: a chart written again from the
+    /// model has none of it, so it isn't drawn with it either.
+    pub fn look(&self) -> Option<&crate::chart_look::ChartLook> {
+        self.raw.as_ref()?;
+        self.drawn_as.as_deref()
     }
 
     /// Does series `s` show its data labels? The series' own `c:dLbls/c:showVal` wins — an
