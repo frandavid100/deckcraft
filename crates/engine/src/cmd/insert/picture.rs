@@ -277,6 +277,7 @@ fn media(s: &mut Session, p: &Value, video: bool) -> Result<Value> {
         sound: None,
         stop_sound: false,
         zoom_return: None,
+        text_color: None,
     });
     let id = add_shape(s, "insert.media", Shape { xfrm: Some(rect), kind: ShapeKind::Media(clip), descr: name, click, ..Default::default() }, true)?;
     if let Some(w) = &warning {

@@ -371,13 +371,15 @@ pub fn run(ctx: &Ctx, shape: &Shape, para: &crate::text::Paragraph, run: &RunPro
     let lvl = level_style(ctx, shape, para.level);
     r.inherit(&lvl.run);
     // Hyperlinked text is drawn in the theme's hyperlink colour and underlined, as in PowerPoint,
-    // unless the run itself sets a colour (honoured since PowerPoint 2019) or an underline
+    // unless the run itself sets a colour or an underline
     // (`u="none"` removes it). Colours and underlines from list styles don't count.
-    if r.link.is_some() {
+    // A file says whether a link keeps the colour of its text (`Hyperlink::text_color`).
+    if let Some(link) = &r.link {
         // A colour or underline on the run, or on the same `defRPr` that carries the link, is
         // kept. A colour that arrived only from a list style is not.
         let from_def = run.link.is_none();
-        if run.fill.is_none() && !(from_def && para.def_props.fill.is_some()) {
+        let own_color = run.fill.is_some() || (from_def && para.def_props.fill.is_some());
+        if !link.text_color.unwrap_or(own_color) {
             let mut link_color = ColorRef::scheme(SchemeSlot::Hlink);
             // A built-in theme may use the same colour for its hyperlink and a shape fill. Other
             // themes, and built-in accents with another hyperlink colour, keep their hyperlink

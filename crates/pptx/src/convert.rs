@@ -700,6 +700,7 @@ fn hyperlink_to(h: &dm_text::Hyperlink) -> cd_text::Hyperlink {
         sound: h.sound.map(media_id_to),
         stop_sound: h.stop_sound,
         zoom_return: h.zoom_return.map(slide_id_to),
+        text_color: h.text_color,
     }
 }
 
@@ -711,6 +712,7 @@ fn hyperlink_from(h: cd_text::Hyperlink) -> dm_text::Hyperlink {
         sound: h.sound.map(media_id_from),
         stop_sound: h.stop_sound,
         zoom_return: h.zoom_return.map(slide_id_from),
+        text_color: h.text_color,
     }
 }
 

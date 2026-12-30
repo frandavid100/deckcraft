@@ -193,6 +193,7 @@ fn hyperlinked_runs_take_the_theme_hyperlink_look() {
         sound: None,
         stop_sound: false,
         zoom_return: None,
+        text_color: None,
     });
     let hlink = Some(Fill::solid(ColorRef::scheme(SchemeSlot::Hlink)));
     // The title's master style colours its text tx1; a link is hlink and underlined instead.
@@ -208,6 +209,7 @@ fn hyperlinked_runs_take_the_theme_hyperlink_look() {
         sound: None,
         stop_sound: false,
         zoom_return: None,
+        text_color: None,
     });
     assert_eq!(resolve::run(&ctx, title, &para, &RunProps { link: slide, ..Default::default() }).fill, hlink);
     // The run's own colour and underline win; u="none" removes the underline.
@@ -217,6 +219,36 @@ fn hyperlinked_runs_take_the_theme_hyperlink_look() {
     assert_eq!((r.fill, r.underline.as_deref()), (red, Some("none")));
     let dbl = resolve::run(&ctx, title, &para, &RunProps { link, underline: Some("dbl".into()), ..Default::default() });
     assert_eq!((dbl.fill, dbl.underline.as_deref()), (hlink, Some("dbl")));
+}
+
+/// PowerPoint draws a coloured link of a file in the theme's hyperlink colour unless the file says
+/// the text keeps its own; a colour given here is the text's own.
+#[test]
+fn a_coloured_link_of_a_file_takes_the_theme_colour() {
+    use crate::text::{Action, Hyperlink, Paragraph, RunProps};
+    let p = Presentation::default();
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    let red = Some(Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0))));
+    let run = |text_color| RunProps {
+        fill: red.clone(),
+        link: Some(Hyperlink {
+            action: Action::Url { url: "https://example.org".into() },
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+            text_color,
+        }),
+        ..Default::default()
+    };
+    let drawn = |r: &RunProps| resolve::run(&ctx, &p.slides[0].shapes[0], &Paragraph::default(), r).fill;
+    assert_eq!(drawn(&run(Some(false))), Some(Fill::solid(ColorRef::scheme(SchemeSlot::Hlink))));
+    assert_eq!(drawn(&run(Some(true))), red);
+    assert_eq!(drawn(&run(None)), red);
+    let mut r = run(Some(false));
+    r.set_color(Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0))));
+    assert_eq!(drawn(&r), red);
 }
 
 #[test]
@@ -236,6 +268,7 @@ fn linked_text_stays_readable_on_accent_filled_shapes_in_builtin_themes() {
                 sound: None,
                 stop_sound: false,
                 zoom_return: None,
+                text_color: None,
             }),
             ..Default::default()
         };
@@ -269,6 +302,7 @@ fn other_themes_keep_their_hyperlink_colour_on_any_fill() {
             sound: None,
             stop_sound: false,
             zoom_return: None,
+            text_color: None,
         }),
         ..Default::default()
     };
@@ -295,6 +329,7 @@ fn a_hyperlink_colour_the_user_picked_is_kept_with_built_in_accents() {
             sound: None,
             stop_sound: false,
             zoom_return: None,
+            text_color: None,
         }),
         ..Default::default()
     };
@@ -319,6 +354,7 @@ fn linked_text_uses_opaque_highlight_as_its_background() {
             sound: None,
             stop_sound: false,
             zoom_return: None,
+            text_color: None,
         }),
         ..Default::default()
     };
@@ -343,6 +379,7 @@ fn translucent_highlight_keeps_the_theme_hyperlink_colour() {
             sound: None,
             stop_sound: false,
             zoom_return: None,
+            text_color: None,
         }),
         ..Default::default()
     };
@@ -380,6 +417,7 @@ fn automatic_hyperlink_ink_rejects_transparent_theme_colours() {
                     sound: None,
                     stop_sound: false,
                     zoom_return: None,
+                    text_color: None,
                 }),
                 ..Default::default()
             };

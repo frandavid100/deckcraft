@@ -139,10 +139,12 @@ fn border_look(ctx: &Ctx, b: &TableBorder) -> (Rgba, f64) {
 }
 
 /// The definition of a table's style in the presentation. A built-in style is known by its name here
-/// and by its id in a .pptx, whose own definition of it is the one to follow.
+/// and by its id in a .pptx, whose own definition of it is the one to follow. One of PowerPoint's
+/// that the file doesn't define, and that has no look of its own here, is as PowerPoint has it.
 pub fn resolve_style<'a>(ctx: &'a Ctx, t: &Table) -> Option<&'a TableStyleDef> {
     let find = |id: &str| ctx.pres.table_styles.iter().find(|d| d.id.eq_ignore_ascii_case(id));
-    find(&t.style).or_else(|| find(&deckcraft_model::table::file_style_id(&t.style)))
+    let id = deckcraft_model::table::file_style_id(&t.style);
+    find(&t.style).or_else(|| find(&id)).or_else(|| t.style.starts_with('{').then(|| deckcraft_model::table::builtin_style(&id))?)
 }
 
 #[allow(dead_code)]
@@ -292,7 +294,10 @@ pub fn cell_body_with_def(rctx: &Ctx, def: Option<&TableStyleDef>, t: &Table, r:
     }
     for p in &mut body.paragraphs {
         for run in &mut p.runs {
+            // A link keeps the theme's hyperlink colour.
+            let link = run.props.link.as_ref().is_some_and(|l| l.text_color != Some(true));
             if run.props.fill.is_none()
+                && !link
                 && let Some(tc) = lk.text
             {
                 run.props.fill = Some(Fill::solid(ColorRef::rgb(tc)));

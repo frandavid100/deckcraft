@@ -65,6 +65,7 @@ fn talk() -> Presentation {
                                     sound: None,
                                     stop_sound: false,
                                     zoom_return: None,
+                                    text_color: None,
                                 }),
                                 ..Default::default()
                             },

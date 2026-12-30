@@ -156,7 +156,7 @@ pub(super) fn color(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    format_run(s, &move |r| r.fill = Some(Fill::solid(c.clone())))
+    format_run(s, &move |r| r.set_color(Fill::solid(c.clone())))
 }
 
 /// `a:alpha` for `transparency` (0–1) on `c`, replacing any alpha it had; fully opaque drops it.
@@ -191,7 +191,7 @@ pub(super) fn text_transparency(s: &mut Session, p: &Value) -> Result<Value> {
             Fill::Gradient(g) => g.stops.iter_mut().for_each(|st| with_transparency(&mut st.color, v)),
             _ => {}
         }
-        r.fill = Some(f);
+        r.set_color(f);
     })
 }
 
@@ -339,7 +339,7 @@ impl FontEdits {
             r.underline = Some(u.clone());
         }
         if let Some(c) = &self.color {
-            r.fill = Some(Fill::solid(c.clone()));
+            r.set_color(Fill::solid(c.clone()));
         }
         if let Some(v) = self.strike {
             r.strike = Some(v);

@@ -1178,6 +1178,7 @@ fn hyperlinks_draw_in_the_hyperlink_colour_underlined() {
         sound: None,
         stop_sound: false,
         zoom_return: None,
+        text_color: None,
     });
     let hlink = Some(Fill::solid(ColorRef::scheme(deckcraft_color::SchemeSlot::Hlink)));
     let red = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(200, 0, 0))));
@@ -1679,6 +1680,81 @@ fn a_new_table_follows_the_files_definition_of_its_style() {
     });
     let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
     assert_eq!(img.pixel(150, 175)[..3], [255, 0, 0]);
+}
+
+/// The box that stands for a picture that can't be read is where the picture is, whatever was drawn
+/// before it.
+#[test]
+fn an_unreadable_picture_is_marked_in_its_own_place() {
+    use deckcraft_model::style::PictureFill;
+    let mut p = deck_with(vec![]);
+    let media = p.add_media("a.pict", "image/x-pict", vec![0; 600]).expect("media");
+    let picture = |x: f64, w: f64| Shape {
+        id: ShapeId(780),
+        xfrm: Some(Xfrm::new(x, 300.0, w, 60.0)),
+        geom: deckcraft_model::Geom::preset("rect"),
+        fill: Some(Fill::Picture(PictureFill { media, ..Default::default() })),
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![picture(300.0, 100.0)];
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(350, 310)[..3], [230, 230, 230]);
+    for (x, y) in [(50, 30), (350, 280), (290, 330), (420, 330)] {
+        assert_eq!(img.pixel(x, y)[..3], [255, 255, 255], "{x} {y}");
+    }
+}
+
+/// PowerPoint leaves its own styles out of the file: a table names one by its id alone.
+#[test]
+fn a_table_finds_a_built_in_style_the_file_does_not_define() {
+    let pixel = |style: &str| {
+        let mut t = Table::new(3, 2, 200.0, 50.0);
+        t.style = style.into();
+        let tbl = Shape { id: ShapeId(798), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 150.0)), kind: ShapeKind::Table(t), ..Default::default() };
+        let p = deck_with(vec![tbl]);
+        let accent = |s| p.masters[0].theme.colors.get(s);
+        let (header, img) = (accent(deckcraft_color::SchemeSlot::Accent3), render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() }));
+        (img.pixel(150, 125), [header.r, header.g, header.b])
+    };
+    // Medium Style 1 - Accent 3: its header is the third accent.
+    let (got, accent) = pixel("{1FECB4D8-DB02-4DC6-A0A2-4F2EBAE1DC90}");
+    assert_eq!(got[..3], accent);
+    // One nobody knows is drawn as before.
+    assert_ne!(pixel("{ABCDEF01-2345-4678-9ABC-DEF012345678}").0[..3], accent);
+}
+
+/// A linked word in a table is a link first; the style colours the rest of the text.
+#[test]
+fn a_link_in_a_table_keeps_the_link_colour() {
+    use deckcraft_model::text::{Action, Hyperlink};
+    let render = |text_color: Option<bool>| {
+        let mut t = Table::new(1, 1, 300.0, 80.0);
+        let mut body = TextBody::from_text("HHHHHHHH");
+        body.paragraphs[0].runs[0].props.size = Some(40.0);
+        body.paragraphs[0].runs[0].props.link = Some(Hyperlink {
+            action: Action::NextSlide,
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+            text_color,
+        });
+        t.cell_mut(0, 0).unwrap().text = body;
+        let tbl = Shape { id: ShapeId(799), xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 80.0)), kind: ShapeKind::Table(t), ..Default::default() };
+        let mut p = deck_with(vec![tbl]);
+        std::sync::Arc::make_mut(&mut p.masters[0]).theme.colors.set(deckcraft_color::SchemeSlot::Hlink, Rgba::rgb(255, 0, 0));
+        let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+        (100..180)
+            .flat_map(|y| (100..400).map(move |x| (x, y)))
+            .filter(|(x, y)| {
+                let [r, g, b, _] = img.pixel(*x, *y);
+                r > 220 && g < 30 && b < 30
+            })
+            .count()
+    };
+    assert!(render(None) > 200 && render(Some(false)) > 200);
+    assert_eq!(render(Some(true)), 0);
 }
 
 #[test]
@@ -2967,8 +3043,15 @@ fn east_asian_vertical_text_stands_ideographs_upright() {
 #[test]
 fn placed_shapes_give_the_click_boxes_of_a_slide_in_drawing_order() {
     use deckcraft_model::text::{Action, Hyperlink};
-    let link =
-        Hyperlink { action: Action::NextSlide, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None };
+    let link = Hyperlink {
+        action: Action::NextSlide,
+        tooltip: String::new(),
+        highlight_click: false,
+        sound: None,
+        stop_sound: false,
+        zoom_return: None,
+        text_color: None,
+    };
     let rect = |id: u32, x: f64, click: Option<Hyperlink>| Shape {
         id: ShapeId(id),
         xfrm: Some(Xfrm::new(x, 50.0, 100.0, 40.0)),
@@ -3015,6 +3098,7 @@ fn a_text_hyperlink_belongs_to_the_shape_that_holds_the_text() {
             sound: None,
             stop_sound: false,
             zoom_return: None,
+            text_color: None,
         });
     }
     let sh = Shape { id: ShapeId(7), xfrm: Some(Xfrm::new(100.0, 100.0, 300.0, 60.0)), text: Some(body), ..Default::default() };

@@ -1591,6 +1591,7 @@ mod accessibility_contrast_tests {
                 sound: None,
                 stop_sound: false,
                 zoom_return: None,
+                text_color: None,
             }),
             ..Default::default()
         };
@@ -1661,8 +1662,15 @@ mod accessibility_contrast_tests {
         use deckcraft_model::{Table, TextBody};
 
         let url = "https://example.org/syllabus";
-        let hyperlink =
-            |action| Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None };
+        let hyperlink = |action| Hyperlink {
+            action,
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+            text_color: None,
+        };
         let same = hyperlink(Action::Url { url: url.into() });
         let other = hyperlink(Action::Url { url: "https://example.org/reading".into() });
         let mut inherited = TextBody::from_text("Here");

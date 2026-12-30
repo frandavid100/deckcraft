@@ -378,6 +378,7 @@ mod tests {
                 sound: Some(MediaId(9006)),
                 stop_sound: false,
                 zoom_return: None,
+                text_color: None,
             }),
             text: Some(text),
             ..Default::default()
