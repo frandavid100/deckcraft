@@ -371,6 +371,49 @@ fn chart_axis_titles_are_drawn() {
     assert!(ink(&titled, bottom) > ink(&bare, bottom) + 30, "category axis title");
 }
 
+/// Each area lies on the one before it. An area is painted see-through, so one that went down to the
+/// axis would tint those under it.
+#[test]
+fn stacked_areas_do_not_cover_those_under_them() {
+    let mut c = Chart::sample(ChartType::StackedArea);
+    let series = |rgb| deckcraft_model::chart::Series {
+        values: vec![Some(10.0), Some(10.0)],
+        fill: Some(Fill::solid(ColorRef::rgb(rgb))),
+        ..Default::default()
+    };
+    c.categories = vec!["a".into(), "b".into()];
+    c.series = vec![series(Rgba::rgb(255, 0, 0)), series(Rgba::rgb(0, 0, 255))];
+    (c.title, c.legend, c.gridlines) = (None, None, false);
+    let chart =
+        Shape { id: ShapeId(781), xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![chart]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let count = |f: fn([u8; 4]) -> bool| (100..400).flat_map(|y| (100..500).map(move |x| (x, y))).filter(|(x, y)| f(img.pixel(*x, *y))).count();
+    let (red, blue) = (count(|p| p[0] > 240 && p[2] < 60), count(|p| p[2] > 240 && p[0] < 60));
+    assert!(red > 5000 && blue > 5000, "{red} {blue}");
+}
+
+/// Areas on the secondary axis are a stack of their own, from that axis's zero.
+#[test]
+fn stacked_areas_on_two_axes_are_two_stacks() {
+    let mut c = Chart::sample(ChartType::Combo);
+    let series = |v: f64, rgb, secondary_axis| deckcraft_model::chart::Series {
+        values: vec![Some(v), Some(v)],
+        fill: Some(Fill::solid(ColorRef::rgb(rgb))),
+        kind: Some(ChartType::StackedArea),
+        secondary_axis,
+        ..Default::default()
+    };
+    c.categories = vec!["a".into(), "b".into()];
+    c.series = vec![series(100.0, Rgba::rgb(255, 0, 0), false), series(10.0, Rgba::rgb(0, 0, 255), true)];
+    (c.title, c.legend, c.gridlines) = (None, None, false);
+    let chart =
+        Shape { id: ShapeId(782), xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![chart]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let blue =
+        (100..400).flat_map(|y| (100..500).map(move |x| (x, y))).filter(|(x, y)| img.pixel(*x, *y)[2] > 200 && img.pixel(*x, *y)[0] < 80).count();
+    assert!(blue > 5000, "{blue}");
+}
+
 #[test]
 fn column_series_draw_their_pattern_fill_and_no_fill_with_their_outline() {
     // Three column series, as PowerPoint draws them: a red-on-yellow pattern, no fill with a blue
@@ -1702,6 +1745,17 @@ fn an_unreadable_picture_is_marked_in_its_own_place() {
     for (x, y) in [(50, 30), (350, 280), (290, 330), (420, 330)] {
         assert_eq!(img.pixel(x, y)[..3], [255, 255, 255], "{x} {y}");
     }
+    // Called with another transform left over from what was drawn before.
+    let mut ctx = vello_cpu::RenderContext::new(100, 100);
+    ctx.set_transform(kurbo::Affine::translate((50.0, 50.0)));
+    let fill = PictureFill { media, ..Default::default() };
+    let drawn = crate::paint::picture(&mut ctx, &p, &fill, kurbo::Rect::new(0.0, 0.0, 20.0, 20.0), kurbo::Affine::translate((10.0, 10.0)), None);
+    assert!(!drawn);
+    ctx.flush();
+    let mut px = vec![0u8; 100 * 100 * 4];
+    ctx.render(vello_cpu::PixmapMut::new(100, 100, &mut px).unwrap(), &mut vello_cpu::Resources::new());
+    let grey = |x: usize, y: usize| px[(y * 100 + x) * 4 + 3] > 0;
+    assert!(grey(20, 14) && !grey(60, 54), "in its own place");
 }
 
 /// PowerPoint leaves its own styles out of the file: a table names one by its id alone.
@@ -1755,6 +1809,19 @@ fn a_link_in_a_table_keeps_the_link_colour() {
     };
     assert!(render(None) > 200 && render(Some(false)) > 200);
     assert_eq!(render(Some(true)), 0);
+}
+
+/// Light Style 2 - Accent 6 has a double line over the total row: two lines with a gap between.
+#[test]
+fn a_built_in_style_draws_its_double_border() {
+    let mut t = Table::new(3, 1, 200.0, 50.0);
+    t.style = "{912C8C85-51F0-491E-9774-3900AFEF0FD7}".into();
+    t.last_row = true;
+    let tbl = Shape { id: ShapeId(799), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 150.0)), kind: ShapeKind::Table(t), ..Default::default() };
+    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 4.0, ..Default::default() });
+    let column: Vec<bool> = (770..830).map(|y| img.pixel(800, y)[..3].iter().any(|v| *v < 200)).collect();
+    let lines = column.windows(2).filter(|w| !w[0] && w[1]).count();
+    assert_eq!(lines, 2, "{column:?}");
 }
 
 #[test]
@@ -3732,6 +3799,53 @@ fn pie_data_labels_take_the_chart_text_colour_when_it_has_one() {
     assert_eq!(count(&plain, &red), 0, "no red without a text colour");
     assert!(count(&coloured, &red) > 30, "the labels take the chart's red: {} red pixels", count(&coloured, &red));
     assert!(count(&plain, &white) > count(&coloured, &white), "the labels were white before");
+}
+
+/// The first series of a horizontal bar chart is the lowest of each group, as the first category
+/// is the lowest of all, and a legend beside the chart lists the series as they are seen.
+#[test]
+fn series_follow_the_direction_of_the_category_axis() {
+    // Where the red and the blue ink are, on average, in columns `from..to`.
+    let height = |kind: ChartType, reversed: bool, legend: Option<&str>, (from, to): (u32, u32)| {
+        let ink = |r, g, b| Some(Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(r, g, b))));
+        // The series of a combo chart are bars here.
+        let bars = (kind == ChartType::Combo).then_some(ChartType::Bar);
+        let one = |fill| deckcraft_model::chart::Series { name: "s".into(), values: [Some(1.0)].into(), fill, kind: bars, ..Default::default() };
+        let c = Chart {
+            kind,
+            title: None,
+            legend: legend.map(str::to_string),
+            cat_reversed: reversed,
+            categories: vec!["a".into()],
+            series: vec![one(ink(255, 0, 0)), one(ink(0, 0, 255))],
+            ..Default::default()
+        };
+        let sh = Shape { id: ShapeId(634), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+        [[255, 0, 0, 255], [0, 0, 255, 255]].map(|ink| {
+            let rows: Vec<u32> =
+                (from..to).flat_map(|x| (0..300u32).map(move |y| (x, y))).filter(|(x, y)| img.pixel(*x, *y) == ink).map(|p| p.1).collect();
+            assert!(!rows.is_empty(), "{kind:?}: no ink");
+            f64::from(rows.iter().sum::<u32>()) / rows.len() as f64
+        })
+    };
+    let [first, second] = height(ChartType::Bar, false, None, (0, 400));
+    assert!(first > second + 20.0, "from the bottom up: {first} {second}");
+    let [first, second] = height(ChartType::Bar, true, None, (0, 400));
+    assert!(second > first + 20.0, "a reversed axis: {first} {second}");
+    // The legend's keys, right of the plot.
+    let keys = (345, 400);
+    for (kind, reversed, up) in [
+        (ChartType::Bar, false, true),
+        (ChartType::Bar, true, false),
+        (ChartType::StackedColumn, false, true),
+        (ChartType::Column, false, false),
+        (ChartType::Combo, false, true),
+        (ChartType::Combo, true, false),
+    ] {
+        let [first, second] = height(kind, reversed, Some("r"), keys);
+        assert_eq!(first > second, up, "{kind:?} {reversed}: {first} {second}");
+    }
 }
 
 /// #2066: a line series that asks for value labels (`c:dLbls/c:showVal`, chart-wide or its own)
