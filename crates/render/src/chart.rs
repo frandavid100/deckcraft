@@ -407,7 +407,15 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, w: f64, h
     });
     let own_ctx = own.zip(master.as_ref()).map(|((look, _), master)| {
         let color_map = if look.color_map.is_empty() { rctx.color_map.clone() } else { look.color_map.clone() };
-        Ctx { pres: rctx.pres, master, layout: None, owner: rctx.owner, scheme: master.scheme_with(&color_map), color_map }
+        Ctx {
+            pres: rctx.pres,
+            master,
+            layout: None,
+            owner: rctx.owner,
+            scheme: master.scheme_with(&color_map),
+            color_map,
+            text_room: rctx.text_room.clone(),
+        }
     });
     let rctx = own_ctx.as_ref().unwrap_or(rctx);
     match c.kind {
