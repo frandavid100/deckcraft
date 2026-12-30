@@ -7,7 +7,7 @@ use deckcraft_model::style::Fill;
 use kurbo::{Affine, BezPath, Point, Rect, Shape as _, Size, Vec2};
 use vello_cpu::RenderContext;
 
-use crate::chart::pie_slice_color;
+use crate::chart::{Paint, fill_shape, pie_slice_paint};
 use crate::chart_text::{PointLabel, Style, centred, measure, point_label};
 use crate::color;
 
@@ -45,7 +45,9 @@ struct Slice {
     sweep: f64,
     /// How far it is pulled out, in radii.
     out: f64,
-    color: Rgba,
+    paint: Paint,
+    /// The one colour its sides are shaded from; `None` for a slice without a fill.
+    color: Option<Rgba>,
 }
 
 impl Slice {
@@ -66,7 +68,8 @@ fn slices(rctx: &Ctx, c: &Chart, (si, s): (usize, &Series)) -> Option<(Vec<Slice
     let mut out = vec![];
     for (index, v) in s.values.iter().enumerate() {
         let sweep = v.unwrap_or(0.0).max(0.0) / total * std::f64::consts::TAU;
-        out.push(Slice { index, start, sweep, out: own.map_or(0.0, |l| l.exploded(index)), color: pie_slice_color(rctx, c, Some(s), index) });
+        let paint = pie_slice_paint(rctx, c, Some(s), index);
+        out.push(Slice { index, start, sweep, out: own.map_or(0.0, |l| l.exploded(index)), color: paint.one_color(), paint });
         start += sweep;
     }
     Some((out, total))
@@ -146,6 +149,7 @@ fn draw_walls(ctx: &mut RenderContext, m: Affine, disc: Disc, list: &[Slice]) {
     let down = Vec2::new(0.0, disc.rim);
     let mut walls: Vec<(f64, BezPath, Rgba)> = vec![];
     for s in list.iter().filter(|s| s.sweep > 0.0) {
+        let Some(color) = s.color else { continue };
         let shift = disc.arm(s.mid(), s.out);
         let end = s.start + s.sweep;
         let centre = disc.centre + shift;
@@ -157,12 +161,12 @@ fn draw_walls(ctx: &mut RenderContext, m: Affine, disc: Disc, list: &[Slice]) {
             walls.push((depth, p, col));
         };
         // Its cut sides, darker than the rim.
-        let cut = deckcraft_color::apply(s.color, &[ColorTransform::Shade(50000)]);
+        let cut = deckcraft_color::apply(color, &[ColorTransform::Shade(50000)]);
         for a in [s.start, end] {
             wall(&[centre, disc.at(a, 1.0) + shift], cut);
         }
         // The part of its edge on the near half of the ellipse, which it may cross twice.
-        let rim = deckcraft_color::apply(s.color, &[ColorTransform::Shade(65000)]);
+        let rim = deckcraft_color::apply(color, &[ColorTransform::Shade(65000)]);
         for turn in -1..=1 {
             let near = f64::from(turn) * TAU;
             let (a, b) = (s.start.rem_euclid(TAU).max(near), (s.start.rem_euclid(TAU) + s.sweep).min(near + PI));
@@ -208,8 +212,7 @@ fn draw_faces(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, disc: Disc, (c, s,
     ctx.set_transform(m);
     for sl in list.iter().filter(|s| s.sweep > 0.0) {
         let p = face(disc, sl, ring);
-        ctx.set_paint(color(sl.color, 1.0));
-        ctx.fill_path(&p);
+        fill_shape(ctx, rctx, &sl.paint, &p, 1.0, m);
         if let Some((col, w)) = border.filter(|b| b.1 > 0.0) {
             ctx.set_paint(color(col, 1.0));
             ctx.set_stroke(kurbo::Stroke::new(w));

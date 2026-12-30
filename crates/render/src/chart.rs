@@ -59,6 +59,27 @@ pub fn series_color(ctx: &Ctx, c: &Chart, i: usize) -> Rgba {
     }
 }
 
+/// Automatic colour of the series at place `i`, which goes by its own index (`c:idx`): a series
+/// keeps its colour when those before it are deleted or moved.
+fn own_color(ctx: &Ctx, c: &Chart, i: usize) -> Rgba {
+    let index = c.look().and_then(|l| l.series.get(i)).and_then(|s| s.index).filter(|k| *k < 1000);
+    series_color(ctx, c, index.unwrap_or(i))
+}
+
+/// The theme's intense fill, which chart styles 17 to 32 and 41 to 48 give to bars, slices and
+/// areas without a fill of their own.
+fn intense_fill<'a>(ctx: &'a Ctx, c: &Chart) -> Option<&'a Fill> {
+    let style = c.look()?.style;
+    ((17..=32).contains(&style) || (41..=48).contains(&style))
+        .then(|| ctx.master.theme.format.fills.get(2))?
+        .filter(|f| matches!(f, Fill::Gradient(_)))
+}
+
+/// Automatic colour `col` as the chart's style paints it.
+fn automatic(ctx: &Ctx, c: &Chart, col: Rgba) -> Paint {
+    intense_fill(ctx, c).map_or(Paint::Color(col), |f| Paint::Fill(Box::new(f.clone()), col))
+}
+
 /// Colour `i` of a chart whose `c:style` is of one colour: of each eight styles the first is grey
 /// and the last six are the accents', darkest first.
 fn one_colour_style(ctx: &Ctx, c: &Chart, i: usize) -> Option<Rgba> {
@@ -69,7 +90,8 @@ fn one_colour_style(ctx: &Ctx, c: &Chart, i: usize) -> Option<Rgba> {
     };
     let base = ctx.color(&ColorRef::scheme(slot), None);
     let points = c.series.first().map_or(0, |s| s.values.len());
-    let n = if c.series.len() == 1 && c.vary_colors { points } else { c.series.len() }.max(1);
+    let last = || c.look().into_iter().flat_map(|l| &l.series).filter_map(|s| s.index).filter(|k| *k < 1000).max().map_or(0, |k| k + 1);
+    let n = if c.series.len() == 1 && c.vary_colors { points } else { c.series.len().max(last()) }.max(1);
     // From 70 % shade to 70 % tint, evenly.
     let at = (i.min(n) + 1) as f64 / (n + 1) as f64 * 1.4 - 0.7;
     let keep = ((1.0 - at.abs()) * 100_000.0) as i32;
@@ -90,42 +112,83 @@ pub(crate) fn series_fill(ctx: &Ctx, c: &Chart, i: usize, s: Option<&deckcraft_m
     match s.and_then(|s| s.fill.as_ref()) {
         Some(Fill::Solid { color: cc }) => ctx.color(cc, None),
         Some(Fill::Pattern(p)) => ctx.color(&p.fg, None),
-        _ => series_color(ctx, c, i),
+        Some(Fill::Gradient(g)) => middle(ctx, g).unwrap_or_else(|| own_color(ctx, c, i)),
+        _ => own_color(ctx, c, i),
     }
+}
+
+/// The colour of a gradient's stop nearest its middle, for what can only be of one colour.
+fn middle(ctx: &Ctx, g: &deckcraft_model::style::Gradient) -> Option<Rgba> {
+    g.stops.iter().min_by(|a, b| (a.pos - 0.5).abs().total_cmp(&(b.pos - 0.5).abs())).map(|s| ctx.color(&s.color, None))
 }
 
 /// How a bar, or its legend key, is painted.
 #[derive(Clone, Debug, PartialEq)]
-enum Paint {
+pub(crate) enum Paint {
     Color(Rgba),
     /// A preset pattern: name, foreground, background.
     Pattern(String, Rgba, Rgba),
+    /// A gradient, and the colour that stands for it: `phClr` in a theme's fill, and all there is
+    /// on a solid bar.
+    Fill(Box<Fill>, Rgba),
     /// `a:noFill`: only the outline, if any, shows.
     Nothing,
     /// A line series' legend key: its colour and width, and whether it carries a marker.
     Line(Rgba, f64, bool, Option<Box<deckcraft_model::style::Line>>),
 }
 
+impl Paint {
+    /// The one colour that stands for it, for the sides of a solid.
+    pub(crate) fn one_color(&self) -> Option<Rgba> {
+        match self {
+            Paint::Color(c) | Paint::Pattern(_, c, _) | Paint::Fill(_, c) | Paint::Line(c, ..) => Some(*c),
+            Paint::Nothing => None,
+        }
+    }
+}
+
 /// The paint of fill `f` as a bar or legend key draws it; the palette's `fallback` when the file
 /// gives none (or one a bar can't show).
-fn paint_of(ctx: &Ctx, f: Option<&Fill>, fallback: Rgba) -> Paint {
+fn paint_of(ctx: &Ctx, f: Option<&Fill>, fallback: Paint) -> Paint {
     match f {
         Some(Fill::Solid { color: cc }) => Paint::Color(ctx.color(cc, None)),
         Some(Fill::Pattern(p)) => Paint::Pattern(p.preset.clone(), ctx.color(&p.fg, None), ctx.color(&p.bg, None)),
         Some(Fill::None) => Paint::Nothing,
-        _ => Paint::Color(fallback),
+        Some(Fill::Gradient(g)) if !g.stops.is_empty() => Paint::Fill(Box::new(Fill::Gradient(g.clone())), middle(ctx, g).unwrap_or(Rgba::BLACK)),
+        _ => fallback,
+    }
+}
+
+/// Fill `path` (in the space `m` maps to the output) with `p`.
+pub(crate) fn fill_shape(ctx: &mut RenderContext, rctx: &Ctx, p: &Paint, path: &BezPath, alpha: f64, m: Affine) {
+    match p {
+        Paint::Color(c) | Paint::Line(c, ..) => {
+            ctx.set_transform(m);
+            ctx.set_paint(color(*c, alpha));
+            ctx.fill_path(path);
+        }
+        Paint::Fill(f, c) => {
+            let mode = deckcraft_geom::preset::FillMode::Norm;
+            crate::paint::fill_path(ctx, rctx, f, Some(*c), path, path.bounding_box(), m, mode, alpha, rctx.pres);
+            ctx.set_transform(m);
+        }
+        Paint::Pattern(name, fg, bg) => {
+            crate::pattern::fill(ctx, name, *fg, *bg, alpha, path, m);
+            ctx.set_transform(m);
+        }
+        Paint::Nothing => {}
     }
 }
 
 /// Fill `r` (in the space `m` maps to the output) with `p`.
-fn fill_with(ctx: &mut RenderContext, p: &Paint, r: Rect, m: Affine) {
+fn fill_with(ctx: &mut RenderContext, rctx: &Ctx, p: &Paint, r: Rect, m: Affine) {
     match p {
         Paint::Color(c) => {
             ctx.set_transform(m);
             ctx.set_paint(color(*c, 1.0));
             ctx.fill_rect(&r);
         }
-        Paint::Pattern(name, fg, bg) => crate::pattern::fill(ctx, name, *fg, *bg, 1.0, &r.to_path(0.1), m),
+        Paint::Pattern(..) | Paint::Fill(..) => fill_shape(ctx, rctx, p, &r.to_path(0.1), 1.0, m),
         Paint::Nothing => {}
         Paint::Line(c, width, marker, _) => {
             // A short stretch of the series' line through the key's middle, with the marker on it.
@@ -158,19 +221,19 @@ fn bar_outline(ctx: &Ctx, s: &deckcraft_model::chart::Series) -> Option<(Rgba, f
 /// `a:noFill` leaves the bar empty, as in PowerPoint.
 fn bar_paint(ctx: &Ctx, c: &Chart, si: usize, pi: usize, s: &deckcraft_model::chart::Series, fills: Option<&HashMap<usize, &Fill>>) -> Paint {
     if let Some(f) = fills.and_then(|m| m.get(&pi)) {
-        return paint_of(ctx, Some(*f), series_fill(ctx, c, si, Some(s)));
+        return paint_of(ctx, Some(*f), Paint::Color(series_fill(ctx, c, si, Some(s))));
     }
     if c.vary_colors && c.series.len() == 1 && s.fill.is_none() && c.kind != ChartType::Waterfall {
-        return Paint::Color(series_color(ctx, c, pi));
+        return automatic(ctx, c, series_color(ctx, c, pi));
     }
-    paint_of(ctx, s.fill.as_ref(), series_color(ctx, c, si))
+    paint_of(ctx, s.fill.as_ref(), automatic(ctx, c, own_color(ctx, c, si)))
 }
 
-/// Colour of pie slice `i`: its `<c:dPt>` solid fill, else the palette's. Slices and legend keys share it.
-pub(crate) fn pie_slice_color(ctx: &Ctx, c: &Chart, s: Option<&deckcraft_model::chart::Series>, i: usize) -> Rgba {
-    s.and_then(|s| s.point_fills.iter().find(|(k, _)| *k == i))
-        .and_then(|(_, f)| if let Fill::Solid { color: cc } = f { Some(ctx.color(cc, None)) } else { None })
-        .unwrap_or_else(|| series_color(ctx, c, i))
+/// Paint of pie slice `i`: its `<c:dPt>` fill, else its series', else the palette's. Slices and
+/// legend keys share it.
+pub(crate) fn pie_slice_paint(ctx: &Ctx, c: &Chart, s: Option<&deckcraft_model::chart::Series>, i: usize) -> Paint {
+    let own = s.and_then(|s| s.point_fills.iter().find(|(k, _)| *k == i)).map(|(_, f)| f);
+    paint_of(ctx, own.or_else(|| s?.fill.as_ref().filter(|_| c.look().is_some())), automatic(ctx, c, series_color(ctx, c, i)))
 }
 
 pub(crate) fn polyline(pts: &[Point]) -> BezPath {
@@ -449,9 +512,10 @@ impl Title {
 fn place_title(rctx: &Ctx, c: &Chart, (w, h): (f64, f64), base: Style) -> (Rect, Option<Title>) {
     let mut area = Rect::new(w * 0.04, h * 0.04, w * 0.96, h * 0.96);
     let Some(t) = &c.title else { return (area, None) };
-    // A title without a size or weight of its own is bold and a fifth larger than the chart's text.
+    // A title without a size or weight of its own is bold and a fifth larger than the chart's text,
+    // or 18 pt when the file gives that no size either.
     let st = match c.look() {
-        Some(look) => Style { size: base.size * 1.2, bold: true, col: base.col }.with(rctx, &look.title),
+        Some(look) => Style { size: look.text.size.map_or(18.0, |_| base.size * 1.2), bold: true, col: base.col }.with(rctx, &look.title),
         None => Style { size: c.title_size.unwrap_or(base.size * 1.4), ..base },
     };
     let mut title_rect = Rect::new(0.0, area.y0, w, h);
@@ -607,11 +671,13 @@ fn draw_plot(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<'
         crate::paint::fill_path(ctx, rctx, f, None, &plot.to_path(0.1), plot, m, deckcraft_geom::preset::FillMode::Norm, 1.0, rctx.pres);
     }
     let span = positive_span(max - min);
+    let reversed = c.look().is_some_and(|l| l.value_axis.reversed);
     // Values past the axis limits (fixed ones, or zero on an axis that starts above it) stop at
     // the plot's edge.
     let to_v = |v: f64| {
         let v = to_e(v).max(min).min(max);
-        if horiz { plot.x0 + (v - min) / span * plot.width() } else { plot.y1 - (v - min) / span * plot.height() }
+        let along = if reversed { (max - v) / span } else { (v - min) / span };
+        if horiz { plot.x0 + along * plot.width() } else { plot.y1 - along * plot.height() }
     };
     // A series' value as a position on its own axis.
     let to_axis = |sec: bool, v: f64| match (sec, second) {
@@ -648,9 +714,15 @@ fn draw_plot(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<'
     let backwards = horiz != c.cat_reversed;
     let slot = |i: usize| if backwards { ncat.saturating_sub(i + 1) as f64 + fwd } else { i as f64 + back };
     let to_x = |v: f64| xscale.map(|(lo, hi, _)| plot.x0 + (v - lo) / positive_span(hi - lo) * plot.width());
+    // Where the category axis is, which bars start from.
+    let origin = match c.look().map_or("autoZero", |l| l.category_axis.crosses.as_str()) {
+        "max" => max,
+        "min" => min,
+        at => at.parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(0.0),
+    };
     let zero = match log {
         Some((b, _)) => to_v(b.powf(min)),
-        None => to_v(clamp_soft(0.0, min, max)),
+        None => to_v(clamp_soft(origin, min, max)),
     };
     draw_category_labels(
         ctx,
@@ -680,6 +752,8 @@ fn draw_plot(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<'
             text: base_style,
             frame: (w, h),
             solid: view.map(|v| (v, floor)),
+            origin,
+            reversed,
         },
     );
     // A stock chart's high-low lines and up/down bars (or close dashes) stand in for its series.
@@ -864,7 +938,7 @@ fn draw_legend(ctx: Option<&mut RenderContext>, draw: &LegendDraw<'_, '_>, area:
 /// they are seen from top to bottom.
 fn listed_backwards(c: &Chart) -> bool {
     match c.kind {
-        ChartType::StackedColumn | ChartType::PercentColumn => true,
+        ChartType::StackedColumn | ChartType::PercentColumn | ChartType::StackedArea => true,
         ChartType::Bar => !c.cat_reversed,
         _ => false,
     }
@@ -894,7 +968,7 @@ impl LegendItem<'_> {
                 ctx.fill_path(&kurbo::Circle::new(mid, sz * 0.22).to_path(0.1));
             }
         } else {
-            fill_with(ctx, self.paint, key, m);
+            fill_with(ctx, rctx, self.paint, key, m);
         }
         if let Some((oc, ow)) = self.outline.filter(|o| o.1 > 0.0) {
             ctx.set_transform(m);
@@ -940,7 +1014,7 @@ fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<
         // A map draws its own colour scale.
         vec![]
     } else if pie {
-        c.categories.iter().enumerate().map(|(i, n)| (n.clone(), Paint::Color(pie_slice_color(rctx, c, c.series.first(), i)), None)).collect()
+        c.categories.iter().enumerate().map(|(i, n)| (n.clone(), pie_slice_paint(rctx, c, c.series.first(), i), None)).collect()
     } else {
         // A trendline has an entry too, after every series'.
         let trends = c.look().into_iter().flat_map(|look| {
@@ -981,13 +1055,13 @@ fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<
                     (s.name.clone(), Paint::Color(series_line(rctx, c, i, s)), None)
                 } else if k.is_bar_like() {
                     let paint = if c.vary_colors && c.series.len() == 1 && s.fill.is_none() {
-                        Paint::Color(series_color(rctx, c, i))
+                        automatic(rctx, c, series_color(rctx, c, i))
                     } else {
-                        paint_of(rctx, s.fill.as_ref(), series_color(rctx, c, i))
+                        paint_of(rctx, s.fill.as_ref(), automatic(rctx, c, own_color(rctx, c, i)))
                     };
                     (s.name.clone(), paint, bar_outline(rctx, s))
                 } else {
-                    (s.name.clone(), Paint::Color(series_fill(rctx, c, i, Some(s))), None)
+                    (s.name.clone(), paint_of(rctx, s.fill.as_ref(), automatic(rctx, c, own_color(rctx, c, i))), None)
                 }
             })
             .chain(trends)
@@ -1321,6 +1395,9 @@ struct BarDrawing<'a, 'ctx> {
     frame: (f64, f64),
     /// A 3-D chart's view, and how deep its floor is.
     solid: Option<(&'a deckcraft_model::chart_look::View3D, kurbo::Vec2)>,
+    /// The value bars start from, and whether the value axis runs backwards.
+    origin: f64,
+    reversed: bool,
 }
 
 struct LineDrawing<'a, 'ctx> {
@@ -1367,6 +1444,8 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         let col = if area_kind { series_fill(rctx, c, si, Some(s)) } else { series_line(rctx, c, si, s) };
         let series_stats = s.error_bars.as_ref().map(|_| deckcraft_model::chart::SeriesStats::of(&s.values));
         let mut pts = vec![];
+        // The top of the stack so far, which a stacked area lies on.
+        let mut floor = vec![];
         // Which category each point is of, for its data label.
         let mut at = vec![];
         // Whether the series has any x value, found once rather than per point.
@@ -1378,6 +1457,7 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
                 if let Some(a) = acc.get_mut(i) {
                     *a += v;
                 }
+                floor.push(base_v);
                 base_v + v
             } else {
                 v
@@ -1408,13 +1488,22 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         ctx.set_transform(m);
         if area_kind {
             let mut a = p.clone();
-            if let (Some(l), Some(f)) = (pts.last(), pts.first()) {
+            if stacked {
+                for (top, base_v) in pts.iter().zip(&floor).rev() {
+                    a.line_to((top.x, to_axis(sec, *base_v)));
+                }
+                a.close_path();
+            } else if let (Some(l), Some(f)) = (pts.last(), pts.first()) {
                 a.line_to((l.x, zero));
                 a.line_to((f.x, zero));
                 a.close_path();
             }
-            ctx.set_paint(color(col, 0.85));
-            ctx.fill_path(&a);
+            // A new chart's areas let the gridlines through; a file's are as opaque as it says.
+            let (paint, alpha) = match c.look() {
+                Some(_) => (paint_of(rctx, s.fill.as_ref(), automatic(rctx, c, col)), 1.0),
+                None => (Paint::Color(col), 0.85),
+            };
+            fill_shape(ctx, rctx, &paint, &a, alpha, m);
         } else if kind != ChartType::Scatter {
             let lw = s.line.as_ref().and_then(|l| l.width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(2.25).clamp(0.25, 20.0);
             if let Some(own) = c.look().map(|_| own_line.cloned().unwrap_or_default()) {
@@ -1585,7 +1674,8 @@ fn draw_bars(ctx: &mut RenderContext, draw: &BarDrawing<'_, '_>) -> Vec<(f64, f6
                         r
                     }
                 } else {
-                    (0.0f64.min(v), 0.0f64.max(v))
+                    let from = if sec { 0.0 } else { draw.origin };
+                    (from.min(v), from.max(v))
                 };
                 let r = if horiz {
                     Rect::new(to_v(a), plot.y0 + start, to_v(b), plot.y0 + start + bar)
@@ -1609,13 +1699,10 @@ fn draw_bars(ctx: &mut RenderContext, draw: &BarDrawing<'_, '_>) -> Vec<(f64, f6
                 };
                 if let Some((_, depth)) = depth {
                     // Halfway into the floor, with as much of it before as behind.
-                    let col = match paint {
-                        Paint::Color(c) | Paint::Pattern(_, c, _) | Paint::Line(c, ..) => c,
-                        Paint::Nothing => continue,
-                    };
+                    let Some(col) = paint.one_color() else { continue };
                     solids.push(crate::chart3d::Solid { face: r.abs() + depth * 0.75, color: col, horiz });
                 } else {
-                    fill_with(ctx, &paint, r.abs(), m);
+                    fill_with(ctx, rctx, &paint, r.abs(), m);
                 }
                 if !waterfall
                     && depth.is_none()
@@ -1644,7 +1731,7 @@ fn draw_bars(ctx: &mut RenderContext, draw: &BarDrawing<'_, '_>) -> Vec<(f64, f6
                     }
                 }
                 if let Some(l) = point_label(c, (*si, s), i, 0.0) {
-                    labels.push((l, r + depth.map_or(kurbo::Vec2::ZERO, |(_, d)| d * 0.75), v < 0.0));
+                    labels.push((l, r + depth.map_or(kurbo::Vec2::ZERO, |(_, d)| d * 0.75), (v < draw.origin) != draw.reversed));
                 }
             }
         }

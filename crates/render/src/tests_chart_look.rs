@@ -194,3 +194,119 @@ fn what_is_drawn_over_a_chart_follows_its_size() {
     near(over(200.0, 150.0), (150.0, 75.0));
     near(over(400.0, 300.0), (300.0, 150.0));
 }
+
+#[test]
+fn a_series_keeps_its_colour_when_others_before_it_are_gone() {
+    let colors = {
+        let mut s = deckcraft_model::theme::Theme::default().colors;
+        s.set(deckcraft_color::SchemeSlot::Accent3, RED);
+        Some(s)
+    };
+    let look = |index| ChartLook { style: 2, colors: colors.clone(), series: vec![SeriesLook { index, ..Default::default() }], ..Default::default() };
+    for (index, red) in [(Some(2), true), (Some(0), false), (None, false)] {
+        for kind in [ChartType::Column, ChartType::Area] {
+            let mut c = chart(kind, [&[1.0, 2.0], &[]], look(index));
+            c.series[0].fill = None;
+            c.series[0].line = None;
+            assert_eq!(of(&draw(c), RED).len() > 1000, red, "{index:?} {kind:?}");
+        }
+    }
+}
+
+/// A gradient from top to bottom.
+fn down(stops: &[(f64, Rgba)]) -> Fill {
+    Fill::Gradient(deckcraft_model::style::Gradient {
+        stops: stops.iter().map(|(pos, c)| deckcraft_model::style::GradientStop { pos: *pos, color: ColorRef::rgb(*c) }).collect(),
+        shape: deckcraft_model::style::GradientShape::Linear { angle: 90.0, scaled: false },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.0; 4],
+    })
+}
+
+#[test]
+fn gradients_fill_bars_slices_and_areas() {
+    let ramp = down(&[(0.0, RED), (1.0, BLUE)]);
+    for kind in [ChartType::Column, ChartType::Pie, ChartType::Area] {
+        let mut c = chart(kind, [&[2.0, 2.0], &[]], ChartLook { style: 2, ..Default::default() });
+        c.series[0].line = None;
+        c.series[0].fill = Some(ramp.clone());
+        let img = draw(c);
+        let (red, blue) = (middle(&of(&img, RED)), middle(&of(&img, BLUE)));
+        assert!(blue.1 > red.1 + 50.0, "{kind:?} {red:?} {blue:?}");
+    }
+}
+
+#[test]
+fn chart_styles_with_depth_take_the_intense_fill_of_the_theme() {
+    let draw = |style: u32| {
+        let mut c = chart(ChartType::Column, [&[1.0, 2.0], &[]], ChartLook { style, ..Default::default() });
+        c.series[0].fill = None;
+        c.series[0].line = None;
+        let mut p = Presentation::default();
+        let theme = &mut std::sync::Arc::make_mut(&mut p.masters[0]).theme;
+        theme.format.fills.resize(3, Fill::None);
+        theme.format.fills[2] = down(&[(0.0, RED), (1.0, RED)]);
+        std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![frame(c, 400.0, 300.0)];
+        of(&render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() }), RED).len()
+    };
+    for (style, intense) in [(2, false), (10, false), (18, true), (26, true), (34, false), (42, true)] {
+        assert_eq!(draw(style) > 1000, intense, "{style}");
+    }
+}
+
+#[test]
+fn a_value_axis_can_run_backwards_and_be_crossed_at_its_end() {
+    let of_axis = |reversed: bool, crosses: &str| {
+        let mut look = ChartLook { plot_at: Some(HALF), ..Default::default() };
+        look.value_axis.reversed = reversed;
+        look.category_axis.crosses = crosses.into();
+        let mut c = chart(ChartType::Column, [&[2.0], &[]], look);
+        c.series[0].line = None;
+        (c.y_min, c.y_max) = (Some(0.0), Some(10.0));
+        let red = of(&draw(c), RED);
+        (red.iter().map(|p| p.1).fold(f64::MAX, f64::min).round(), red.iter().map(|p| p.1).fold(0.0, f64::max).round() + 1.0)
+    };
+    // The plot goes from 30 to 210.
+    let near = |got: (f64, f64), want: (f64, f64)| assert!((got.0 - want.0).abs() <= 1.0 && (got.1 - want.1).abs() <= 1.0, "{got:?} {want:?}");
+    near(of_axis(false, "autoZero"), (174.0, 210.0));
+    near(of_axis(true, "autoZero"), (30.0, 66.0));
+    near(of_axis(true, "max"), (66.0, 210.0));
+    near(of_axis(false, "5"), (120.0, 174.0));
+}
+
+/// Each area lies on the one before it; what it covers is its own share, not all down to zero.
+#[test]
+fn stacked_areas_do_not_cover_those_under_them() {
+    let mut c = chart(ChartType::StackedArea, [&[1.0, 1.0], &[1.0, 1.0]], ChartLook { plot_at: Some(HALF), ..Default::default() });
+    for s in &mut c.series {
+        s.line = None;
+    }
+    // A see-through area shows what is behind it.
+    c.series[1].fill = Some(solid(Rgba { a: 128, ..BLUE }));
+    let img = draw(c);
+    assert!(of(&img, RED).len() > 3000, "the first series shows as it is");
+}
+
+#[test]
+fn a_title_without_a_size_goes_by_the_charts_text() {
+    let height = |size: Option<f64>| {
+        let mut c = chart(
+            ChartType::Column,
+            [&[1.0], &[]],
+            ChartLook {
+                text: TextLook { size, ..Default::default() },
+                title: TextLook { color: Some(ColorRef::rgb(BLUE)), ..Default::default() },
+                ..Default::default()
+            },
+        );
+        c.series[0].fill = Some(Fill::None);
+        c.series[0].line = None;
+        c.title = Some("HHHH".into());
+        let blue = of(&draw(c), BLUE);
+        blue.iter().map(|p| p.1).fold(0.0, f64::max) - blue.iter().map(|p| p.1).fold(f64::MAX, f64::min)
+    };
+    // 18 pt when the file gives no size at all; else a fifth over the chart's.
+    assert!((height(None) - height(Some(15.0))).abs() <= 1.0);
+    assert!(height(None) > height(Some(10.0)) * 1.3);
+}

@@ -63,6 +63,11 @@ pub struct AxisLook {
     pub grid: Option<Line>,
     /// The text of its title.
     pub title: TextLook,
+    /// `c:orientation val="maxMin"`: it runs backwards.
+    pub reversed: bool,
+    /// Where on the other axis this one is (`c:crosses`, `c:crossesAt`): `autoZero`, `min`, `max`
+    /// or a value.
+    pub crosses: String,
 }
 
 impl AxisLook {
@@ -124,6 +129,8 @@ impl LabelLook {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SeriesLook {
+    /// `c:idx`, which gives the series its automatic colour whatever its place in the chart.
+    pub index: Option<usize>,
     /// How far a pie's slices are pulled out, in percent of the radius.
     pub explosion: f64,
     pub point_explosion: Vec<(usize, f64)>,

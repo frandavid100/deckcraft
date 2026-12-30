@@ -126,6 +126,8 @@ fn axis(e: Option<&El>) -> AxisLook {
         line: line(Some(e)),
         grid: line(e.child(Local("majorGridlines"))),
         title: title(e.child(Local("title"))),
+        reversed: e.child(Local("scaling")).and_then(|s| attr(s, "orientation")) == Some("maxMin"),
+        crosses: attr(e, "crosses").or_else(|| attr(e, "crossesAt")).unwrap_or("autoZero").to_string(),
     }
 }
 
@@ -261,6 +263,7 @@ fn series(s: &El, group: &El) -> SeriesLook {
         .filter_map(|p| Some((index(p)?, p.child(Local("v"))?.deep_text())))
         .collect();
     SeriesLook {
+        index: index(s),
         explosion: number(s, "explosion").unwrap_or(0.0),
         point_explosion: s.children(Local("dPt")).take(MAX_POINTS).filter_map(|p| Some((index(p)?, number(p, "explosion")?))).collect(),
         point_labels: own
