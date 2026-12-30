@@ -310,3 +310,90 @@ fn a_title_without_a_size_goes_by_the_charts_text() {
     assert!((height(None) - height(Some(15.0))).abs() <= 1.0);
     assert!(height(None) > height(Some(10.0)) * 1.3);
 }
+
+/// The test font (crates/render/tests/fixtures) has a red square at U+E000, which others lack.
+#[test]
+fn every_text_of_a_chart_is_in_the_typeface_the_file_asks_for() {
+    const SQUARE: &str = "\u{E000}";
+    deckcraft_fonts::FontDb::global().add_font(include_bytes!("../tests/fixtures/colr-squares.ttf").to_vec());
+    let font = TextLook { size: Some(20.0), font: Some("DeckCraft Colr Squares".into()), ..Default::default() };
+    let red = |fill: &dyn Fn(&mut Chart, &mut ChartLook)| {
+        let mut look = ChartLook::default();
+        let mut c = chart(ChartType::Column, [&[1.0], &[]], ChartLook::default());
+        c.series[0].fill = Some(solid(BLUE));
+        c.series[0].line = None;
+        c.series[0].name = "s".into();
+        c.y_hidden = true;
+        fill(&mut c, &mut look);
+        c.drawn_as = Some(Box::new(look));
+        of(&draw(c), RED).len()
+    };
+    type Part = (&'static str, fn(&mut Chart), fn(&mut ChartLook) -> &mut TextLook);
+    let parts: [Part; 7] = [
+        ("title", |c| c.title = Some(SQUARE.into()), |l| &mut l.title),
+        ("categories", |c| c.categories = vec![SQUARE.into()], |l| &mut l.category_axis.text),
+        ("category title", |c| c.axis_titles.0 = Some(SQUARE.into()), |l| &mut l.category_axis.title),
+        ("value title", |c| c.axis_titles.1 = Some(SQUARE.into()), |l| &mut l.value_axis.title),
+        (
+            "values",
+            |c| {
+                c.y_hidden = false;
+                c.y_format = Some(format!("\"{SQUARE}\""));
+            },
+            |l| &mut l.value_axis.text,
+        ),
+        (
+            "legend",
+            |c| {
+                c.legend = Some("r".into());
+                c.series[0].name = SQUARE.into();
+            },
+            |l| &mut l.legend,
+        ),
+        (
+            "labels",
+            |_| {},
+            |l| {
+                let labels = LabelLook { value: true, number_format: Some(format!("\"{SQUARE}\"")), ..Default::default() };
+                l.series = vec![SeriesLook { labels, ..Default::default() }];
+                &mut l.series[0].labels.text
+            },
+        ),
+    ];
+    for (name, say, text) in parts {
+        let plain = red(&|c, l| {
+            say(c);
+            let _ = text(l);
+        });
+        let own = red(&|c, l| {
+            say(c);
+            *text(l) = font.clone();
+        });
+        let whole = red(&|c, l| {
+            say(c);
+            let _ = text(l);
+            l.text = font.clone();
+        });
+        assert_eq!(plain, 0, "{name}: no other font has the square");
+        assert!(own > 20 && whole > 20, "{name}: {own} by its own font, {whole} by the chart's");
+    }
+}
+
+#[test]
+fn a_legend_closes_up_to_keep_to_the_height_it_was_given() {
+    // How far down the second key is, in a legend of that width and height.
+    let second = |w: f64, h: f64| {
+        let at = Placed { x: Some(0.1), y: Some(0.1), w: Some(w), h: Some(h), inner: false };
+        let mut c = chart(ChartType::Column, [&[1.0], &[]], ChartLook { legend_at: Some(at), ..Default::default() });
+        c.series[0].name = "HHHH".into();
+        c.series.push(c.series[0].clone());
+        c.series[1].fill = Some(solid(BLUE));
+        c.series[1].values = vec![None];
+        c.legend = Some("b".into());
+        middle(&of(&draw(c), BLUE)).1
+    };
+    let (row, below) = (second(0.6, 0.05), second(0.1, 0.05));
+    assert!(below > row + 5.0, "a legend much too narrow takes two rows");
+    let closed_up = (10..60).map(|w| f64::from(w) / 100.0).any(|w| second(w, 0.05) < row + 1.0 && second(w, 0.073) > row + 5.0);
+    assert!(closed_up, "a little too narrow, it takes a second row only when there is room for it");
+}

@@ -68,7 +68,14 @@ fn funnel(
                 m,
                 name,
                 Rect::new(area.x0, y, plot.x0 - base * 0.4, y + band),
-                crate::chart::LabelStyle { size: base, align: Align::Right, anchor: Anchor::Middle, col: text_col, bold: false },
+                crate::chart::LabelStyle {
+                    size: base,
+                    align: Align::Right,
+                    anchor: Anchor::Middle,
+                    col: text_col,
+                    bold: false,
+                    face: Default::default(),
+                },
             );
         }
         label(
@@ -77,7 +84,14 @@ fn funnel(
             m,
             &value_label(*v),
             Rect::new(cx - 60.0, y, cx + 60.0, y + band),
-            crate::chart::LabelStyle { size: base, align: Align::Center, anchor: Anchor::Middle, col: Rgba::WHITE, bold: false },
+            crate::chart::LabelStyle {
+                size: base,
+                align: Align::Center,
+                anchor: Anchor::Middle,
+                col: Rgba::WHITE,
+                bold: false,
+                face: Default::default(),
+            },
         );
     }
 }
@@ -144,6 +158,7 @@ fn region_tiles(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area:
                         anchor: Anchor::Middle,
                         col: if dark { Rgba::WHITE } else { text_col },
                         bold: false,
+                        face: Default::default(),
                     },
                 );
             }
@@ -169,7 +184,14 @@ fn region_tiles(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area:
             m,
             &c.data_label(s, min),
             ly,
-            crate::chart::LabelStyle { size: base, align: Align::Right, anchor: Anchor::Middle, col: text_col, bold: false },
+            crate::chart::LabelStyle {
+                size: base,
+                align: Align::Right,
+                anchor: Anchor::Middle,
+                col: text_col,
+                bold: false,
+                face: Default::default(),
+            },
         );
         let ry = Rect::new(bar.x1 + base * 0.4, bar.y0 - base * 0.2, bar.x1 + base * 8.0, bar.y1 + base * 0.2);
         label(
@@ -178,7 +200,7 @@ fn region_tiles(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area:
             m,
             &c.data_label(s, max),
             ry,
-            crate::chart::LabelStyle { size: base, align: Align::Left, anchor: Anchor::Middle, col: text_col, bold: false },
+            crate::chart::LabelStyle { size: base, align: Align::Left, anchor: Anchor::Middle, col: text_col, bold: false, face: Default::default() },
         );
     }
     let note = Rect::new(area.x0, area.y1 - note_h, area.x1, area.y1);
@@ -194,6 +216,7 @@ fn region_tiles(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area:
             anchor: Anchor::Middle,
             col: mix(text_col, Rgba::WHITE, 0.4),
             bold: false,
+            face: Default::default(),
         },
     );
 }
@@ -297,7 +320,14 @@ fn treemap(
                 m,
                 &text,
                 inner,
-                crate::chart::LabelStyle { size: base, align: Align::Left, anchor: Anchor::Top, col: Rgba::WHITE, bold: false },
+                crate::chart::LabelStyle {
+                    size: base,
+                    align: Align::Left,
+                    anchor: Anchor::Top,
+                    col: Rgba::WHITE,
+                    bold: false,
+                    face: Default::default(),
+                },
             );
         }
     }
@@ -339,7 +369,14 @@ fn sunburst(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
                 m,
                 name,
                 Rect::new(lp.x - 50.0, lp.y - base, lp.x + 50.0, lp.y + base),
-                crate::chart::LabelStyle { size: base, align: Align::Center, anchor: Anchor::Middle, col: Rgba::WHITE, bold: false },
+                crate::chart::LabelStyle {
+                    size: base,
+                    align: Align::Center,
+                    anchor: Anchor::Middle,
+                    col: Rgba::WHITE,
+                    bold: false,
+                    face: Default::default(),
+                },
             );
         }
         a0 = a1;
@@ -396,7 +433,14 @@ fn tree_treemap(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area:
                         m,
                         &text,
                         inner,
-                        crate::chart::LabelStyle { size: base * 0.9, align: Align::Left, anchor: Anchor::Top, col: Rgba::WHITE, bold: false },
+                        crate::chart::LabelStyle {
+                            size: base * 0.9,
+                            align: Align::Left,
+                            anchor: Anchor::Top,
+                            col: Rgba::WHITE,
+                            bold: false,
+                            face: Default::default(),
+                        },
                     );
                 }
                 continue;
@@ -414,7 +458,14 @@ fn tree_treemap(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area:
                     m,
                     &n.name,
                     head,
-                    crate::chart::LabelStyle { size: base, align: Align::Left, anchor: Anchor::Middle, col: Rgba::WHITE, bold: true },
+                    crate::chart::LabelStyle {
+                        size: base,
+                        align: Align::Left,
+                        anchor: Anchor::Middle,
+                        col: Rgba::WHITE,
+                        bold: true,
+                        face: Default::default(),
+                    },
                 );
             }
             let inner = Rect::new(t.x0 + 1.0, t.y0 + banner, t.x1 - 1.0, t.y1 - 1.0);
@@ -497,7 +548,14 @@ fn tree_sunburst(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area
                     m,
                     &n.name,
                     Rect::new(lp.x - half, lp.y - base, lp.x + half, lp.y + base),
-                    crate::chart::LabelStyle { size: base * 0.9, align: Align::Center, anchor: Anchor::Middle, col: Rgba::WHITE, bold: false },
+                    crate::chart::LabelStyle {
+                        size: base * 0.9,
+                        align: Align::Center,
+                        anchor: Anchor::Middle,
+                        col: Rgba::WHITE,
+                        bold: false,
+                        face: Default::default(),
+                    },
                 );
             }
             if !n.children.is_empty() {

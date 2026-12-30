@@ -28,13 +28,26 @@ pub struct TextLook {
     pub size: Option<f64>,
     pub bold: Option<bool>,
     pub color: Option<ColorRef>,
+    pub italic: Option<bool>,
+    /// Latin, East Asian and complex script families, or references to the theme's.
+    pub font: Option<String>,
+    pub font_ea: Option<String>,
+    pub font_cs: Option<String>,
 }
 
 impl TextLook {
     /// This text over `under`: what it doesn't set comes from there.
     #[must_use]
     pub fn over(&self, under: &TextLook) -> TextLook {
-        TextLook { size: self.size.or(under.size), bold: self.bold.or(under.bold), color: self.color.clone().or_else(|| under.color.clone()) }
+        TextLook {
+            size: self.size.or(under.size),
+            bold: self.bold.or(under.bold),
+            color: self.color.clone().or_else(|| under.color.clone()),
+            italic: self.italic.or(under.italic),
+            font: self.font.clone().or_else(|| under.font.clone()),
+            font_ea: self.font_ea.clone().or_else(|| under.font_ea.clone()),
+            font_cs: self.font_cs.clone().or_else(|| under.font_cs.clone()),
+        }
     }
 }
 

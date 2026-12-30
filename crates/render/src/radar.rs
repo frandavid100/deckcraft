@@ -9,6 +9,7 @@ use kurbo::{Affine, BezPath, Point, Rect, Shape as _};
 use vello_cpu::RenderContext;
 
 use crate::chart::{label, series_fill, series_line};
+use crate::chart_text::Face;
 use crate::color;
 
 /// The point at `frac` of the radius along spoke `i` of `n` (the first spoke points up).
@@ -23,6 +24,7 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
         // Fewer than three spokes make no polygon; PowerPoint draws a line, we draw nothing.
         return;
     }
+    let face = Face::of(c);
     let grid_col = Rgba::rgb(0xD9, 0xD9, 0xD9);
     // Room for the category labels around the outside.
     let r = (area.width().min(area.height()) / 2.0 - base * 1.9).max(base);
@@ -73,7 +75,7 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
                 m,
                 name,
                 Rect::new(x0, q.y - base * 0.7, x0 + w, q.y + base * 0.7),
-                crate::chart::LabelStyle { size: base, align, anchor: Anchor::Middle, col: text_col, bold: false },
+                crate::chart::LabelStyle { size: base, align, anchor: Anchor::Middle, col: text_col, bold: false, face },
             );
         }
     }
@@ -90,7 +92,7 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
                 m,
                 &t,
                 Rect::new(q.x - w - base * 0.3, q.y - base * 0.6, q.x - base * 0.3, q.y + base * 0.6),
-                crate::chart::LabelStyle { size: base * 0.9, align: Align::Right, anchor: Anchor::Middle, col: text_col, bold: false },
+                crate::chart::LabelStyle { size: base * 0.9, align: Align::Right, anchor: Anchor::Middle, col: text_col, bold: false, face },
             );
         }
     }
@@ -133,7 +135,7 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, area: Rec
                         m,
                         &t,
                         Rect::new(q.x - 40.0, q.y - base * 1.4, q.x + 40.0, q.y - base * 0.2),
-                        crate::chart::LabelStyle { size: base * 0.9, align: Align::Center, anchor: Anchor::Bottom, col: text_col, bold: false },
+                        crate::chart::LabelStyle { size: base * 0.9, align: Align::Center, anchor: Anchor::Bottom, col: text_col, bold: false, face },
                     );
                 }
             }

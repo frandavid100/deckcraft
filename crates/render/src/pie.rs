@@ -75,7 +75,7 @@ fn slices(rctx: &Ctx, c: &Chart, (si, s): (usize, &Series)) -> Option<(Vec<Slice
     Some((out, total))
 }
 
-pub(crate) fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, room: &Room, text: Style) {
+pub(crate) fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, room: &Room, text: Style<'_>) {
     let doughnut = c.kind == ChartType::Doughnut;
     // A pie shows one series; a doughnut gives each a ring, the first one innermost.
     let rings = if doughnut { c.series.len().clamp(1, 100) } else { 1 };
@@ -88,15 +88,15 @@ pub(crate) fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, ro
         return;
     }
     let pulled = all.iter().flat_map(|r| &r.2).map(|s| s.out).fold(0.0, f64::max);
-    let labels: Vec<Label> = all
+    let said: Vec<(&Slice, (f64, f64), PointLabel)> = all
         .iter()
         .enumerate()
         .flat_map(|(k, (si, s, list, total))| {
             let ring = ring_of(hole, rings, k);
             list.iter().filter_map(move |sl| point_label(c, (*si, s), sl.index, *total).map(|l| (sl, ring, l)))
         })
-        .map(|(sl, ring, l)| Label::new(rctx, c, room, text, (sl, ring, l, doughnut)))
         .collect();
+    let labels: Vec<Label> = said.iter().map(|(sl, ring, l)| Label::new(rctx, c, room, text, (sl, *ring, l, doughnut))).collect();
     let disc = fit(room, (flat, view.is_some(), pulled), &labels);
     for (k, (_, s, list, _)) in all.iter().enumerate() {
         if disc.rim > 0.0 {
@@ -119,7 +119,7 @@ fn ring_of(hole: f64, rings: usize, k: usize) -> (f64, f64) {
 }
 
 /// The largest disc that leaves room for the slices pulled out and the labels outside.
-fn fit(room: &Room, (flat, solid, pulled): (f64, bool, f64), labels: &[Label]) -> Disc {
+fn fit(room: &Room, (flat, solid, pulled): (f64, bool, f64), labels: &[Label<'_>]) -> Disc {
     let area = room.area;
     // The rim of a tilted pie: a quarter of its radius, less the more it is seen from above.
     let rim = if solid { 0.25 * (1.0 - flat * flat).max(0.0).sqrt() } else { 0.0 };
@@ -221,9 +221,9 @@ fn draw_faces(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, disc: Disc, (c, s,
     }
 }
 
-struct Label {
-    label: PointLabel,
-    style: Style,
+struct Label<'a> {
+    label: &'a PointLabel,
+    style: Style<'a>,
     size: Size,
     width: f64,
     mid: f64,
@@ -234,8 +234,14 @@ struct Label {
     doughnut: bool,
 }
 
-impl Label {
-    fn new(rctx: &Ctx, c: &Chart, room: &Room, text: Style, (sl, ring, label, doughnut): (&Slice, (f64, f64), PointLabel, bool)) -> Label {
+impl<'a> Label<'a> {
+    fn new(
+        rctx: &Ctx,
+        c: &Chart,
+        room: &Room,
+        text: Style<'a>,
+        (sl, ring, label, doughnut): (&Slice, (f64, f64), &'a PointLabel, bool),
+    ) -> Label<'a> {
         // On the slices of a new chart: white, unless the chart's text was given a colour.
         let plain = if c.look().is_none() && c.text_color.is_none() { Style { col: Rgba::WHITE, ..text } } else { text };
         let style = plain.with(rctx, &label.look.text);

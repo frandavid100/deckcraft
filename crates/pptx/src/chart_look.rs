@@ -84,6 +84,10 @@ fn text(e: Option<&El>) -> TextLook {
         }
         for c in e.elements() {
             if c.is(Local("defRPr")) || c.is(Local("rPr")) {
+                let family = |name: &str| {
+                    let face = c.child(Local(name)).and_then(|f| f.attr_local("typeface")).map(str::trim);
+                    face.filter(|f| !f.is_empty()).map(String::from)
+                };
                 let own = TextLook {
                     size: c
                         .attr_local("sz")
@@ -92,6 +96,10 @@ fn text(e: Option<&El>) -> TextLook {
                         .map(|v| (v / 100.0).clamp(1.0, 400.0)),
                     bold: c.attr_local("b").and_then(value::to_bool),
                     color: c.child(Local("solidFill")).and_then(craft_drawingml::read::color).map(color_ref_from),
+                    italic: c.attr_local("i").and_then(value::to_bool),
+                    font: family("latin"),
+                    font_ea: family("ea"),
+                    font_cs: family("cs"),
                 };
                 // A run's own properties win over its paragraph's.
                 *out = if c.is(Local("rPr")) { own.over(out) } else { out.over(&own) };
@@ -349,6 +357,15 @@ mod tests {
         assert_eq!(l.legend_hidden, [1]);
         let line = l.series[0].line.as_ref().unwrap();
         assert_eq!((line.width, line.dash.is_some()), (Some(2.0), true));
+    }
+
+    #[test]
+    fn typefaces_of_a_title() {
+        let l = look(
+            r#"<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr i="1"><a:latin typeface="Inter"/><a:ea typeface="+mn-ea"/></a:defRPr></a:pPr><a:r><a:rPr><a:latin typeface="Lato"/><a:cs typeface=""/></a:rPr><a:t>x</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea/>"#,
+        );
+        let t = &l.title;
+        assert_eq!((t.font.as_deref(), t.font_ea.as_deref(), t.font_cs.as_deref(), t.italic), (Some("Lato"), Some("+mn-ea"), None, Some(true)));
     }
 
     #[test]

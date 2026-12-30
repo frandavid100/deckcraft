@@ -7,31 +7,72 @@ use deckcraft_model::chart::{Chart, Series};
 use deckcraft_model::chart_look::{LabelLook, TextLook, Word};
 use deckcraft_model::resolve::Ctx;
 use deckcraft_model::style::{ColorRef, Fill};
-use deckcraft_model::text::{Align, Anchor, Bullet, TextBody};
+use deckcraft_model::text::{Align, Anchor, Bullet, RunProps, TextBody};
 use deckcraft_text::TextLayout;
 use kurbo::{Affine, Point, Rect, Size};
 use vello_cpu::RenderContext;
 
+/// The typeface the file asks for; the theme's where it asks for none.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Face<'a> {
+    latin: Option<&'a str>,
+    ea: Option<&'a str>,
+    cs: Option<&'a str>,
+    italic: Option<bool>,
+}
+
+impl<'a> Face<'a> {
+    /// The one of the chart's text.
+    pub(crate) fn of(c: &'a Chart) -> Face<'a> {
+        c.look().map_or_else(Face::default, |l| Face::default().with(&l.text))
+    }
+
+    /// `own` over this one.
+    pub(crate) fn with(self, own: &'a TextLook) -> Face<'a> {
+        Face {
+            latin: own.font.as_deref().or(self.latin),
+            ea: own.font_ea.as_deref().or(self.ea),
+            cs: own.font_cs.as_deref().or(self.cs),
+            italic: own.italic.or(self.italic),
+        }
+    }
+
+    /// Whether it is another than the theme's.
+    pub(crate) fn named(self) -> bool {
+        self.latin.is_some()
+    }
+
+    /// Give it to a run that has none of its own.
+    pub(crate) fn set(self, run: &mut RunProps) {
+        run.font = run.font.take().or_else(|| self.latin.map(String::from));
+        run.font_ea = run.font_ea.take().or_else(|| self.ea.map(String::from));
+        run.font_cs = run.font_cs.take().or_else(|| self.cs.map(String::from));
+        run.italic = run.italic.or(self.italic);
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Style {
+pub(crate) struct Style<'a> {
     pub(crate) size: f64,
     pub(crate) bold: bool,
     pub(crate) col: Rgba,
+    pub(crate) face: Face<'a>,
 }
 
-impl Style {
+impl<'a> Style<'a> {
     /// `own` over this style.
-    pub(crate) fn with(self, rctx: &Ctx, own: &TextLook) -> Style {
+    pub(crate) fn with(self, rctx: &Ctx, own: &'a TextLook) -> Style<'a> {
         Style {
             size: own.size.unwrap_or(self.size),
             bold: own.bold.unwrap_or(self.bold),
             col: own.color.as_ref().map_or(self.col, |c| rctx.color(c, None)),
+            face: self.face.with(own),
         }
     }
 }
 
 /// `text` laid out in `rect`, wrapped to its width when `wrap`.
-pub(crate) fn lay(rctx: &Ctx, text: &str, st: Style, align: Align, rect: Rect, wrap: bool) -> TextLayout {
+pub(crate) fn lay(rctx: &Ctx, text: &str, st: Style<'_>, align: Align, rect: Rect, wrap: bool) -> TextLayout {
     let mut body = TextBody::from_text(text);
     body.body.inset_l = Some(0.0);
     body.body.inset_r = Some(0.0);
@@ -45,6 +86,7 @@ pub(crate) fn lay(rctx: &Ctx, text: &str, st: Style, align: Align, rect: Rect, w
         p.props.margin_left = Some(0.0);
         p.props.indent = Some(0.0);
         for run in &mut p.runs {
+            st.face.set(&mut run.props);
             run.props.size = Some(st.size);
             run.props.bold = Some(st.bold);
             run.props.fill = Some(Fill::solid(ColorRef::rgb(st.col)));
@@ -56,13 +98,13 @@ pub(crate) fn lay(rctx: &Ctx, text: &str, st: Style, align: Align, rect: Rect, w
 }
 
 /// Room `text` takes on lines of at most `width`.
-pub(crate) fn measure(rctx: &Ctx, text: &str, st: Style, width: f64) -> Size {
+pub(crate) fn measure(rctx: &Ctx, text: &str, st: Style<'_>, width: f64) -> Size {
     let l = lay(rctx, text, st, Align::Left, Rect::new(0.0, 0.0, width.max(1.0), 1.0), true);
     Size::new(l.content_width, l.content_height)
 }
 
 /// Draw `text` centred on `at`, on lines of at most `width`, turned by `turn` radians.
-pub(crate) fn centred(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, st: Style, (at, width, turn): (Point, f64, f64)) {
+pub(crate) fn centred(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, st: Style<'_>, (at, width, turn): (Point, f64, f64)) {
     let size = measure(rctx, text, st, width);
     // A hair wider than measured, so the lines break where they did.
     let half = size.width.min(width) / 2.0 + 0.5;
@@ -142,8 +184,8 @@ pub(crate) fn category(c: &Chart, i: usize) -> String {
 }
 
 /// How the labels under a chart are written so that they fit.
-pub(crate) struct Tilt {
-    pub(crate) style: Style,
+pub(crate) struct Tilt<'a> {
+    pub(crate) style: Style<'a>,
     /// Radians they are turned.
     pub(crate) angle: f64,
     /// One label every so many.
@@ -153,7 +195,7 @@ pub(crate) struct Tilt {
 }
 
 /// Fit the category labels under bands `band` wide, in at most `room` of height.
-pub(crate) fn tilt(rctx: &Ctx, c: &Chart, style: Style, band: f64, room: f64) -> Tilt {
+pub(crate) fn tilt<'a>(rctx: &Ctx, c: &Chart, style: Style<'a>, band: f64, room: f64) -> Tilt<'a> {
     let look = c.look().map(|l| &l.category_axis);
     let names: Vec<String> = (0..categories(c)).map(|i| category(c, i)).collect();
     let line = style.size * 1.2;
@@ -205,7 +247,7 @@ pub(crate) fn tilt(rctx: &Ctx, c: &Chart, style: Style, band: f64, room: f64) ->
 }
 
 /// Draw one category label at `x` along the axis, its top at `y`.
-pub(crate) fn draw_category(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, t: &Tilt, (x, y, band): (f64, f64, f64)) {
+pub(crate) fn draw_category(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, t: &Tilt<'_>, (x, y, band): (f64, f64, f64)) {
     if t.angle == 0.0 {
         let width = (band * t.every as f64).max(1.0);
         let r = Rect::new(x - width / 2.0, y, x + width / 2.0, y + t.height);
