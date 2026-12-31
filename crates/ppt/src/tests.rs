@@ -1,7 +1,7 @@
 //! End-to-end tests over `.ppt` files built here from records (never files made by PowerPoint).
 #![allow(clippy::unwrap_used)]
 
-use deckcraft_model::text::{Align, Bullet, RunKind};
+use deckcraft_model::text::{Action, Align, Bullet, Hyperlink, RunKind, TextDir};
 use deckcraft_model::{Background, Fill, PhType, Presentation, Rgba, ShapeKind, Slide};
 
 use crate::doc::rt;
@@ -209,6 +209,24 @@ fn streams_with_document(
     outline: &[Vec<u8>],
     extra: &[Vec<u8>],
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    streams_after(&[], token, times, master, slide, title_master, [outline, extra])
+}
+
+/// The test document with `master` and `slide` whose first record is `first`, read before others
+/// of its kind.
+fn streams_with_first(first: &[u8], master: Vec<u8>, slide: Vec<u8>) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    streams_after(first, 0xE391_C05F, 1, master, slide, None, [&[], &[]])
+}
+
+fn streams_after(
+    first: &[u8],
+    token: u32,
+    times: usize,
+    master: Vec<u8>,
+    slide: Vec<u8>,
+    title_master: Option<Vec<u8>>,
+    [outline, extra]: [&[Vec<u8>]; 2],
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let pictures = atom(0xF01E, 0x6E0, &[&[0u8; 17][..], &png()].concat());
     let mut fbse = vec![0u8; 36];
     fbse[0] = 6;
@@ -251,7 +269,7 @@ fn streams_with_document(
         container(rt::SLIDE_LIST_WITH_TEXT, 0, &[vec![persist(3); times], outline.to_vec()].concat()),
         container(rt::SLIDE_LIST_WITH_TEXT, 2, &[persist(4)]),
     ];
-    let document = container(rt::DOCUMENT, 0, &[&parts[..], extra].concat());
+    let document = container(rt::DOCUMENT, 0, &[&[first.to_vec()], &parts[..], extra].concat());
     let mut stream = vec![];
     let mut offsets = vec![];
     let parts: Vec<Vec<u8>> = [document, master, slide, notes()].into_iter().chain(title_master).collect();
@@ -958,4 +976,243 @@ fn outline_numbering_from_the_ppt9_tag() {
     let paras = &p.slides[0].shapes[0].text.as_ref().unwrap().paragraphs;
     assert!(matches!(paras[0].props.bullet, Some(Bullet::Char { .. })), "{:?}", paras[0].props.bullet);
     assert_eq!(paras[1].props.bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
+}
+
+/// A slide of the test document holding `shapes`, imported with `extra` records in its document.
+fn slide_of(shapes: &[Vec<u8>], extra: &[Vec<u8>]) -> Slide {
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, shapes)]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], extra));
+    p.slides[0].as_ref().clone()
+}
+
+/// `fopt` with complex values after the simple ones.
+fn fopt_with(entries: &[(u16, u32)], complex: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let all: Vec<(u16, u32)> = entries.iter().copied().chain(complex.iter().map(|(id, v)| (0x8000 | id, v.len() as u32))).collect();
+    let mut b: Vec<u8> = all.iter().flat_map(|(id, op)| [&id.to_le_bytes()[..], &op.to_le_bytes()].concat()).collect();
+    b.extend(complex.iter().flat_map(|(_, v)| v.clone()));
+    atom(rt::FOPT, all.len() as u16, &b)
+}
+
+/// The drawing group's own properties are those of new shapes: a shape already there that says no
+/// colour is white, and one that doesn't say it keeps its text on one line wraps it.
+#[test]
+fn a_shape_does_not_take_the_look_of_new_shapes() {
+    let group = container(
+        rt::DRAWING_GROUP,
+        0,
+        &[container(rt::DGG_CONTAINER, 0, &[fopt(&[(prop::FILL_COLOR, 0x0000_00FF), (prop::WRAP_TEXT, 2), (prop::LINE_BOOLS, 0x0008_0000)])])],
+    );
+    let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2049, 0xA00), anchor(400, 500, 2000, 1200), text_box(4, "Text", &[])]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[shape])]);
+    let p = open_streams(streams_with_first(&group, master(), slide));
+    let s = &p.slides[0].shapes[0];
+    assert_eq!(s.fill, Some(Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::rgb(0xFF, 0xFF, 0xFF)))));
+    assert_ne!(s.line.as_ref().unwrap().fill, Some(Fill::None));
+    assert_eq!(s.text.as_ref().unwrap().body.wrap, Some(true));
+}
+
+/// Text in no placeholder has the document's style for it, not its master's.
+#[test]
+fn loose_text_has_the_documents_style() {
+    let style = |size: u16| master_style(4, &pf_bytes(0, false), &cf_bytes(false, 0, size, [0, 0, 0]));
+    let environment = container(rt::ENVIRONMENT, 0, &[style(20)]);
+    let mut m = master();
+    m.splice(8..8, style(12));
+    let len = (m.len() - 8) as u32;
+    m[4..8].copy_from_slice(&len.to_le_bytes());
+    let boxed = container(rt::SP_CONTAINER, 0, &[fsp(202, 2049, 0xA00), anchor(400, 500, 2000, 1200), text_box(4, "Text", &[])]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[boxed])]);
+    let size = |first: &[u8]| {
+        let p = open_streams(streams_with_first(first, m.clone(), slide.clone()));
+        p.slides[0].shapes[0].text.as_ref().unwrap().paragraphs[0].runs[0].props.size
+    };
+    assert_eq!(size(&environment), Some(20.0));
+    assert_eq!(size(&[]), Some(12.0));
+}
+
+fn interactive(hover: bool, action: u8, jump: u8, link: u32) -> Vec<u8> {
+    let mut b = le32(&[0, link]);
+    b.extend_from_slice(&[action, 0, jump, 0, 0, 0, 0, 0]);
+    container(rt::INTERACTIVE_INFO, u16::from(hover), &[atom(rt::INTERACTIVE_INFO_ATOM, 0, &b)])
+}
+
+/// The links of a stretch of text and of a shape: to a page, a slide of the file, the next slide.
+#[test]
+fn links_are_read() {
+    let link = |id: u32, strings: &[(u16, &str)]| {
+        let mut kids = vec![atom(rt::EX_HYPERLINK_ATOM, 0, &id.to_le_bytes())];
+        kids.extend(strings.iter().map(|(i, s)| atom(rt::CSTRING, *i, &utf16(s))));
+        container(rt::EX_HYPERLINK, 0, &kids)
+    };
+    let list = container(rt::EX_OBJ_LIST, 0, &[link(1, &[(0, "Site"), (1, "http://example.com/")]), link(2, &[(3, &format!("{SLIDE_ID},1,Intro"))])]);
+    let span = |from: u32, to: u32| atom(rt::TEXT_INTERACTIVE_INFO, 0, &le32(&[from, to]));
+    let text = text_box(4, "See this and that", &[interactive(false, 4, 0, 1), span(4, 8), interactive(false, 4, 0, 2), span(13, 17)]);
+    let boxed = container(rt::SP_CONTAINER, 0, &[fsp(202, 2049, 0xA00), anchor(400, 500, 2000, 1200), text]);
+    let button = container(
+        rt::SP_CONTAINER,
+        0,
+        &[
+            fsp(1, 2050, 0xA00),
+            anchor(400, 500, 2000, 1200),
+            container(rt::CLIENT_DATA, 0, &[interactive(false, 3, 1, 0), interactive(true, 4, 0, 1)]),
+        ],
+    );
+    let s = slide_of(&[boxed, button], &[list]);
+    let action = |l: &Option<Hyperlink>| l.as_ref().map(|l| l.action.clone());
+    let url = Action::Url { url: "http://example.com/".into() };
+    let runs = &s.shapes[0].text.as_ref().unwrap().paragraphs[0].runs;
+    let linked: Vec<_> = runs.iter().map(|r| (r.text.as_str(), action(&r.props.link))).collect();
+    assert_eq!(linked, [("See ", None), ("this", Some(url.clone())), (" and ", None), ("that", Some(Action::Slide { slide: s.id }))]);
+    assert_eq!((action(&s.shapes[1].click), action(&s.shapes[1].hover)), (Some(Action::NextSlide), Some(url)));
+}
+
+/// A picture is drawn as bright, as contrasted and as transparent as its shape says.
+#[test]
+fn a_pictures_corrections_are_read() {
+    let picture = |props: &[(u16, u32)]| {
+        let all = [&[(prop::PIB, 1)], props].concat();
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(75, 2050, 0xA00), fopt(&all), anchor(1600, 800, 2400, 2400)]);
+        match &slide_of(&[shape], &[]).shapes[0].kind {
+            ShapeKind::Picture { fill } => fill.adjust.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(picture(&[]), Default::default());
+    // Washed out: the gain falls to three tenths, the brightness rises by 0.35 of a half.
+    let washed = picture(&[(prop::PICTURE_CONTRAST, 0x4CCD), (prop::PICTURE_BRIGHTNESS, 0x599A), (prop::PICTURE_TRANSPARENT, 0x00FF_FFFF)]);
+    assert!(washed.brightness > 0.0 && washed.contrast < 0.0, "{washed:?}");
+    assert_eq!(washed.clear_color, Some(Rgba::rgb(255, 255, 255)));
+    assert!(picture(&[(prop::PICTURE_CONTRAST, 0x2_0000)]).contrast > 0.0);
+}
+
+/// WordArt keeps its text in the shape's properties: it is written over the box, in the shape's fill.
+#[test]
+fn word_art_shows_its_text() {
+    let art = |shape_type: u16| {
+        let props =
+            fopt_with(&[(prop::FILL_COLOR, 0x0000_00FF)], &[(prop::WORD_ART_TEXT, utf16("Hello\0")), (prop::WORD_ART_FONT, utf16("Arial\0"))]);
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(shape_type, 2050, 0xA00), props, anchor(1600, 800, 2400, 2400)]);
+        slide_of(&[shape], &[]).shapes[0].clone()
+    };
+    let s = art(144);
+    let text = s.text.as_ref().unwrap();
+    assert_eq!(text.text(), "Hello");
+    let run = &text.paragraphs[0].runs[0].props;
+    assert_eq!(run.fill, Some(Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::rgb(0xFF, 0, 0)))));
+    assert_eq!(run.font.as_deref(), Some("Arial"));
+    assert_eq!(s.fill, Some(Fill::None));
+    assert_ne!(text.body.warp, art(136).text.as_ref().unwrap().body.warp, "an arch isn't straight");
+}
+
+/// Text turned by a quarter runs down the page; turned twice more, back up it.
+#[test]
+fn text_direction_is_read() {
+    let vert = |props: &[(u16, u32)]| {
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2050, 0xA00), fopt(props), anchor(1600, 800, 2400, 2400), text_box(4, "Text", &[])]);
+        slide_of(&[shape], &[]).shapes[0].text.as_ref().unwrap().body.vert
+    };
+    assert_eq!(vert(&[]), None);
+    assert_eq!(vert(&[(prop::TEXT_FLOW, 1)]), Some(TextDir::Vertical));
+    assert_eq!(vert(&[(prop::TEXT_FLOW, 1), (prop::TEXT_DIRECTION, 2)]), Some(TextDir::Vertical270));
+}
+
+/// A colour given as another of the shape's, darker or lighter.
+#[test]
+fn a_colour_made_from_another_is_read() {
+    let back = |how: u32| {
+        let props = fopt(&[(prop::FILL_TYPE, 7), (prop::FILL_COLOR, 0x0040_80C0), (prop::FILL_BACK_COLOR, how), (prop::FILL_FOCUS, 100)]);
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2050, 0xA00), props, anchor(1600, 800, 2400, 2400)]);
+        let Some(Fill::Gradient(g)) = slide_of(&[shape], &[]).shapes[0].fill.clone() else { panic!("no gradient") };
+        match g.stops[1].color.base {
+            deckcraft_model::style::ColorBase::Rgb { rgb } => rgb,
+            ref other => panic!("{other:?}"),
+        }
+    };
+    let (same, dark, light) = (back(0x1000_00F0), back(0x1080_01F0), back(0x1080_02F0));
+    assert_eq!(same, Rgba::rgb(0xC0, 0x80, 0x40));
+    assert!(dark.r < same.r && same.r < light.r);
+}
+
+/// A slide with a footer of no words shows the ones the master's footer has.
+#[test]
+fn a_footer_kept_in_the_master_is_shown() {
+    let flags: u16 = 0x20;
+    let hf = container(rt::HEADERS_FOOTERS, 3, &[atom(rt::HEADERS_FOOTERS_ATOM, 0, &[&0u16.to_le_bytes()[..], &flags.to_le_bytes()].concat())]);
+    let footer = |text: &str| {
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 1030, 0xA00), anchor(4000, 500, 2700, 4300), placeholder(0x09), text_box(4, text, &[])]);
+        let p = open_streams(streams_with_document(0xE391_C05F, 1, master_with(&[shape]), slide(), None, &[], std::slice::from_ref(&hf)));
+        p.slides[0].shapes.iter().find(|s| s.ph_type() == Some(PhType::Footer)).map(|s| s.text.as_ref().unwrap().text())
+    };
+    assert_eq!(footer("*Housing Strategy").as_deref(), Some("Housing Strategy"));
+    assert_eq!(footer("*"), None);
+    assert_eq!(footer("Housing Strategy").as_deref(), Some("Housing Strategy"));
+}
+
+/// Text in a box of its own keeps its automatic numbers in the shape's data, not the slide list's.
+#[test]
+fn a_text_boxs_own_numbering_is_read() {
+    let mut prop9 = 0x0300_0000u32.to_le_bytes().to_vec();
+    prop9.extend_from_slice(&1u16.to_le_bytes());
+    prop9.extend_from_slice(&3u16.to_le_bytes());
+    prop9.extend_from_slice(&4i16.to_le_bytes());
+    prop9.extend_from_slice(&[0; 8]);
+    let tag = [atom(rt::CSTRING, 0, &utf16("___PPT9")), atom(rt::BINARY_TAG_DATA, 0, &atom(rt::STYLE_TEXT_PROP9, 0, &prop9))];
+    let data = container(rt::CLIENT_DATA, 0, &[container(rt::PROG_TAGS, 0, &[container(rt::PROG_BINARY_TAG, 0, &tag)])]);
+    let mut style = vec![];
+    style.extend_from_slice(&4u32.to_le_bytes());
+    style.extend_from_slice(&0u16.to_le_bytes());
+    style.extend_from_slice(&pf_bytes(0, true));
+    style.extend_from_slice(&4u32.to_le_bytes());
+    // The run names entry 0 (pp9rt in fontStyle bits 10–13).
+    style.extend_from_slice(&[0, 4, 0, 0, 0, 0]);
+    let text = text_box(4, "One", &[atom(rt::STYLE_TEXT_PROP, 0, &style)]);
+    let shape = container(rt::SP_CONTAINER, 0, &[fsp(202, 2050, 0xA00), anchor(1600, 800, 2400, 2400), data, text]);
+    let bullet = slide_of(&[shape], &[]).shapes[0].text.as_ref().unwrap().paragraphs[0].props.bullet.clone();
+    assert_eq!(bullet, Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at: 4 }));
+}
+
+/// A slide with a colour scheme of its own that follows its master's background has it in its own
+/// colours.
+#[test]
+fn a_masters_background_takes_the_slides_colours() {
+    let background =
+        container(rt::SP_CONTAINER, 0, &[fsp(1, 1025, 0xC00), fopt(&[(prop::FILL_COLOR, 0x0800_0004), (prop::FILL_BOOLS, 0x0010_0010)])]);
+    let mut m = master();
+    let own = solid_background(0x0000_00FF);
+    let at = m.windows(own.len()).position(|w| w == own).unwrap();
+    assert_eq!(own.len(), background.len());
+    m.splice(at..at + own.len(), background);
+    let slide = |flags: u16| container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, flags), scheme_with_fill([0x11, 0x22, 0xCC]), drawing(None, &[])]);
+    let of = |flags: u16| open_streams(streams_with_first(&[], m.clone(), slide(flags))).slides[0].background.clone();
+    // fMasterObjects, fMasterScheme, fMasterBackground.
+    assert_eq!(of(0x7), None);
+    let own = deckcraft_model::ColorRef::rgb(Rgba::rgb(0x11, 0x22, 0xCC));
+    assert_eq!(of(0x5), Some(Background::Fill { fill: Fill::solid(own) }));
+}
+
+/// A margin far off the page is damage: the text stays in its box.
+#[test]
+fn a_ruler_with_impossible_margins_is_ignored() {
+    // fLeftMargin2 to 5 and fIndent1.
+    let mut ruler = 0x0000_01F0u32.to_le_bytes().to_vec();
+    for v in [0xFF28u16, 0x5D56, 0x7F38, 0x8058, 0x8178] {
+        ruler.extend_from_slice(&v.to_le_bytes());
+    }
+    let shape = |extra: &[Vec<u8>]| {
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(202, 2050, 0xA00), anchor(1600, 800, 2400, 2400), text_box(4, "Text", extra)]);
+        slide_of(&[shape], &[]).shapes[0].text.as_ref().unwrap().paragraphs[0].props.clone()
+    };
+    assert_eq!(shape(&[atom(rt::TEXT_RULER, 0, &ruler)]), shape(&[]));
+}
+
+/// A shape upside down keeps its text upright, which in the model takes turning the text back.
+#[test]
+fn text_of_a_shape_upside_down_is_upright() {
+    let turned = |flags: u32| {
+        let shape = container(rt::SP_CONTAINER, 0, &[fsp(1, 2050, flags), anchor(1600, 800, 2400, 2400), text_box(4, "Text", &[])]);
+        let s = slide_of(&[shape], &[]).shapes[0].clone();
+        (s.xfrm.unwrap().flip_v, s.text.unwrap().body.rot)
+    };
+    assert_eq!(turned(0xA00), (false, None));
+    assert_eq!(turned(0xA80), (true, Some(180.0)));
 }

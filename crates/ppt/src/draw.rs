@@ -16,11 +16,22 @@ pub mod prop {
     pub const TEXT_BOTTOM: u16 = 0x0084;
     pub const WRAP_TEXT: u16 = 0x0085;
     pub const ANCHOR_TEXT: u16 = 0x0087;
+    pub const TEXT_FLOW: u16 = 0x0088;
+    pub const TEXT_DIRECTION: u16 = 0x0089;
     pub const CROP_TOP: u16 = 0x0100;
     pub const CROP_BOTTOM: u16 = 0x0101;
     pub const CROP_LEFT: u16 = 0x0102;
     pub const CROP_RIGHT: u16 = 0x0103;
     pub const PIB: u16 = 0x0104;
+    pub const WORD_ART_TEXT: u16 = 0x00C0;
+    pub const WORD_ART_ALIGN: u16 = 0x00C2;
+    pub const WORD_ART_SIZE: u16 = 0x00C3;
+    pub const WORD_ART_FONT: u16 = 0x00C5;
+    pub const WORD_ART_BOOLS: u16 = 0x00FF;
+    pub const PICTURE_TRANSPARENT: u16 = 0x0107;
+    pub const PICTURE_CONTRAST: u16 = 0x0108;
+    pub const PICTURE_BRIGHTNESS: u16 = 0x0109;
+    pub const PICTURE_BOOLS: u16 = 0x013F;
     pub const GEO_LEFT: u16 = 0x0140;
     pub const GEO_TOP: u16 = 0x0141;
     pub const GEO_RIGHT: u16 = 0x0142;
@@ -60,6 +71,9 @@ pub mod prop {
     pub const NAME: u16 = 0x0380;
     pub const DESCRIPTION: u16 = 0x0381;
     pub const GROUP_BOOLS: u16 = 0x03BF;
+    /// The properties whose value is an array: a freeform's points, segments, connection sites
+    /// and their angles, adjust handles, guides and text boxes, a gradient's colours, a line's dashes.
+    pub const ARRAYS: [u16; 9] = [VERTICES, SEGMENT_INFO, 0x0151, 0x0152, 0x0155, 0x0156, 0x0157, 0x0197, 0x01CF];
 }
 
 /// One property value: the 32-bit operand and, for complex properties, the extra bytes.
@@ -75,6 +89,16 @@ pub struct Props<'a> {
     map: HashMap<u16, PropVal<'a>>,
 }
 
+/// The bytes of an array property whose elements are two 2-byte halves (`cbElem` 0xFFF0): its
+/// stated length then leaves out the array's own six-byte header.
+fn array_len(pid: u16, r: &Rec, at: usize) -> Option<usize> {
+    let halves = r.u16(at.checked_add(4)?)? == 0xFFF0;
+    if !halves || !prop::ARRAYS.contains(&pid) {
+        return None;
+    }
+    usize::from(r.u16(at)?).checked_mul(4)?.checked_add(6)
+}
+
 impl<'a> Props<'a> {
     /// Read one `FOPT` body: `count` 6-byte entries then the complex data in entry order. Entries
     /// already present are kept (the caller adds the most specific table first).
@@ -86,7 +110,7 @@ impl<'a> Props<'a> {
             let is_complex = id & 0x8000 != 0;
             let pid = id & 0x3FFF;
             let complex = if is_complex {
-                let len = op as usize;
+                let len = array_len(pid, r, complex_at).unwrap_or(op as usize);
                 let data = r.data.get(complex_at..complex_at.saturating_add(len).min(r.data.len()));
                 complex_at = complex_at.saturating_add(len);
                 data
@@ -97,7 +121,7 @@ impl<'a> Props<'a> {
         }
     }
 
-    /// Fill gaps from another set (a master shape's or the drawing defaults).
+    /// Fill gaps from another set (a master shape's).
     pub fn inherit(&mut self, other: &Props<'a>) {
         for (k, v) in &other.map {
             self.fill_gap(*k, *v);
@@ -107,7 +131,7 @@ impl<'a> Props<'a> {
     /// Add `v` for `id` where this set doesn't say it already. A boolean property word ([MS-ODRAW]:
     /// the last id of each 64-id group) holds sixteen flags, each with its own `fUse` bit 16
     /// places up, so it is merged flag by flag: a shape that sets only `fNoFillHitTest` still
-    /// inherits `fFilled` from its master or the defaults.
+    /// inherits `fFilled` from its master.
     fn fill_gap(&mut self, id: u16, v: PropVal<'a>) {
         match self.map.get_mut(&id) {
             None => {
@@ -207,6 +231,10 @@ pub struct RawShape<'a> {
     pub placeholder: Option<Placeholder>,
     /// The records of the shape's text box (`OfficeArtClientTextbox`).
     pub text: Option<Rec<'a>>,
+    /// What clicking the shape, or pointing at it, does.
+    pub interactions: Vec<crate::doc::Interaction>,
+    /// The PowerPoint 2000 formatting of the text in its own text box.
+    pub numbering: Vec<crate::text::Pf9>,
 }
 
 /// The top-level shapes and the background shape of a `DrawingContainer`.
@@ -273,6 +301,8 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
         is_group: false,
         placeholder: None,
         text: None,
+        interactions: vec![],
+        numbering: vec![],
     };
     // Tables in specificity order: primary, then secondary and tertiary.
     let mut tables: Vec<Rec> = vec![];
@@ -315,9 +345,14 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
                 };
             }
             rt::CLIENT_DATA => {
+                s.numbering = crate::doc::ppt9(&r)
+                    .and_then(|mut tag| tag.find(|r| r.kind == rt::STYLE_TEXT_PROP9))
+                    .map(|r| crate::text::read_style9(r.data))
+                    .unwrap_or_default();
                 if let Some(p) = r.child(rt::PLACEHOLDER_ATOM) {
                     s.placeholder = Some(Placeholder { position: p.u32(0).unwrap_or(0), kind: p.u8(4).unwrap_or(0) });
                 }
+                s.interactions.extend(r.children_of(rt::INTERACTIVE_INFO).filter_map(|i| crate::doc::interaction(&i)));
             }
             rt::CLIENT_TEXTBOX => s.text = Some(r),
             _ => {}
@@ -327,17 +362,6 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
         s.props.add_table(t);
     }
     s
-}
-
-/// The drawing-wide default properties (`OfficeArtDggContainer`'s `FOPT`).
-pub fn default_props<'a>(dgg: Option<Rec<'a>>) -> Props<'a> {
-    let mut p = Props::default();
-    if let Some(dgg) = dgg {
-        for t in dgg.children().filter(|r| matches!(r.kind, rt::FOPT | rt::SECONDARY_FOPT | rt::TERTIARY_FOPT)) {
-            p.add_table(&t);
-        }
-    }
-    p
 }
 
 #[cfg(test)]

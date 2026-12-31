@@ -24,6 +24,8 @@ pub struct Ctx<'a> {
     pub layout: Option<&'a Layout>,
     pub owner: Owner,
     pub scheme: ColorScheme,
+    /// The theme's colours, or the ones the slide or its layout has instead.
+    pub colors: ColorScheme,
     /// The colour map in force: the slide's override, else its layout's, else the master's.
     pub color_map: Vec<(String, String)>,
     /// How many more letters are set as text, see [`Ctx::to_show`].
@@ -44,16 +46,30 @@ impl<'a> Ctx<'a> {
     pub fn for_slide(pres: &'a Presentation, slide: &Slide) -> Option<Ctx<'a>> {
         let (master, layout) = pres.master_for(slide)?;
         let map = slide.color_map.as_ref().or(layout.and_then(|l| l.color_map.as_ref())).unwrap_or(&master.color_map).clone();
-        Some(Ctx { pres, master, layout, owner: Owner::Slide, scheme: master.scheme_with(&map), color_map: map, text_room: Cell::new(usize::MAX) })
+        // A slide with a colour map of its own does not follow its layout's colours either.
+        let layouts = layout.filter(|_| slide.color_map.is_none()).and_then(|l| l.theme_colors.as_ref());
+        let colors = slide.theme_colors.as_ref().or(layouts).unwrap_or(&master.theme.colors).clone();
+        Some(Ctx {
+            pres,
+            master,
+            layout,
+            owner: Owner::Slide,
+            scheme: master.scheme_of(&colors, &map),
+            colors,
+            color_map: map,
+            text_room: Cell::new(usize::MAX),
+        })
     }
     pub fn for_layout(pres: &'a Presentation, master: &'a Master, layout: &'a Layout) -> Ctx<'a> {
         let map = layout.color_map.as_ref().unwrap_or(&master.color_map).clone();
+        let colors = layout.theme_colors.as_ref().unwrap_or(&master.theme.colors).clone();
         Ctx {
             pres,
             master,
             layout: Some(layout),
             owner: Owner::Layout,
-            scheme: master.scheme_with(&map),
+            scheme: master.scheme_of(&colors, &map),
+            colors,
             color_map: map,
             text_room: Cell::new(usize::MAX),
         }
@@ -65,6 +81,7 @@ impl<'a> Ctx<'a> {
             layout: None,
             owner: Owner::Master,
             scheme: master.scheme(),
+            colors: master.theme.colors.clone(),
             color_map: master.color_map.clone(),
             text_room: Cell::new(usize::MAX),
         }
@@ -76,7 +93,7 @@ impl<'a> Ctx<'a> {
             }
             _ => c.clone(),
         };
-        c.resolve(&self.master.theme.colors, ph)
+        c.resolve(&self.colors, ph)
     }
 }
 
@@ -107,6 +124,10 @@ fn find_ph<'s>(shapes: &'s [Shape], shape: &Shape, by_idx: bool) -> Option<&'s S
         .or_else(|| shapes.iter().find(|s| s.ph.as_ref().is_some_and(|p| compatible(ph.kind, p.kind))))
 }
 
+/// The `idx` of a placeholder that has none in its layout: PowerPoint gives it when the layout of a
+/// slide changes, or in slides that come from an old .ppt file.
+const LOOSE: u32 = u32::MAX;
+
 fn master_ph(master: &Master, kind: PhType) -> Option<&Shape> {
     let want = match kind {
         PhType::Title | PhType::CtrTitle => PhType::Title,
@@ -121,7 +142,8 @@ pub fn parents<'a>(ctx: &Ctx<'a>, shape: &Shape) -> (Option<&'a Shape>, Option<&
     let Some(ph) = shape.ph.as_ref() else { return (None, None) };
     match ctx.owner {
         Owner::Slide => {
-            let lp = ctx.layout.and_then(|l| find_ph(&l.shapes, shape, true));
+            // One that belongs to no placeholder of its layout takes everything from the master.
+            let lp = ctx.layout.filter(|_| ph.idx != LOOSE).and_then(|l| find_ph(&l.shapes, shape, true));
             let kind = lp.and_then(Shape::ph_type).unwrap_or(ph.kind);
             (lp, master_ph(ctx.master, kind))
         }
@@ -433,7 +455,7 @@ pub fn run(ctx: &Ctx, shape: &Shape, para: &crate::text::Paragraph, run: &RunPro
                 && {
                     // A transparent hyperlink colour is never readable ink, whoever chose it.
                     let color = ctx.color(&link_color, None);
-                    color.a != 255 || (crate::theme::has_builtin_accents(&ctx.master.theme.colors) && color.contrast(bg) < 4.5)
+                    color.a != 255 || (crate::theme::has_builtin_accents(&ctx.colors) && color.contrast(bg) < 4.5)
                 }
             {
                 let candidates = [SchemeSlot::Tx1, SchemeSlot::Bg1];

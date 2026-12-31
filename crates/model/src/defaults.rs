@@ -244,7 +244,7 @@ pub fn build_master(size: Size, theme: Theme, first_id: u32) -> (Master, u32) {
             show_master_shapes: true,
             preserve: true,
             color_map: None,
-            raw_ext: None,
+            ..Default::default()
         });
     };
 
@@ -475,7 +475,7 @@ pub fn build_master(size: Size, theme: Theme, first_id: u32) -> (Master, u32) {
         layouts,
         color_map: vec![],
         preserve: false,
-        raw_ext: None,
+        ..Default::default()
     };
     (master, b.next + 1)
 }
@@ -516,6 +516,7 @@ pub fn blank_presentation(size: Size, theme: Theme, title_slide: bool) -> Presen
         tags: vec![],
         kept_parts: vec![],
         guides: vec![],
+        settings: vec![],
         raw_ext: None,
     };
     if title_slide {

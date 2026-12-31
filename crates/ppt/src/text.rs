@@ -143,10 +143,10 @@ pub fn read_pf(c: &mut Cursor) -> Option<Pf> {
         pf.space_after = Some(c.i16()?);
     }
     if bit(m, 8) {
-        pf.left_margin = Some(c.u16()?);
+        pf.left_margin = margin(c.u16()?);
     }
     if bit(m, 10) {
-        pf.indent = Some(c.u16()?);
+        pf.indent = margin(c.u16()?);
     }
     if bit(m, 15) {
         pf.default_tab = Some(c.u16()?);
@@ -386,7 +386,11 @@ impl StyleSheet {
             }
         }
         if let Some(m) = master {
-            for r in m.children_of(rt::TEXT_MASTER_STYLE) {
+            // Text in no placeholder is styled for the whole document. A master's own style for it is
+            // not what the text on its slides has.
+            let document_wide = |r: &Rec| u32::from(r.instance) == ty::OTHER && s.types.get(ty::OTHER as usize).is_some_and(Option::is_some);
+            let styles: Vec<Rec> = m.children_of(rt::TEXT_MASTER_STYLE).filter(|r| !document_wide(r)).collect();
+            for r in styles {
                 if let Some(slot) = s.types.get_mut(usize::from(r.instance)) {
                     *slot = Some(read_master_style(&r));
                 }
@@ -443,6 +447,10 @@ pub struct TextBlock {
     pub outline_ref: Option<u32>,
     /// The slide list's outline block this text was read from.
     pub outline_index: Option<usize>,
+    /// The text's own PowerPoint 2000 formatting, for text that isn't in the slide list.
+    pub numbering: Vec<Pf9>,
+    /// Links and actions on parts of the text: (first character, the one after the last, what it does).
+    pub links: Vec<(u32, u32, crate::doc::Interaction)>,
 }
 
 /// Read a text block from a run of records starting at its `TextHeaderAtom` (inside a client text
@@ -453,6 +461,7 @@ pub fn read_block<'a>(records: impl Iterator<Item = Rec<'a>>) -> Option<TextBloc
     let mut b = TextBlock::default();
     let mut started = false;
     let mut style: Option<Rec> = None;
+    let mut interaction = None;
     for r in records {
         match r.kind {
             rt::TEXT_HEADER if started => break,
@@ -465,6 +474,13 @@ pub fn read_block<'a>(records: impl Iterator<Item = Rec<'a>>) -> Option<TextBloc
             rt::TEXT_BYTES => b.chars = r.data.iter().map(|&c| u16::from(c)).collect(),
             rt::STYLE_TEXT_PROP => style = Some(r),
             rt::TEXT_RULER => b.ruler = read_ruler(&r),
+            // What a stretch of text does, then the stretch.
+            rt::INTERACTIVE_INFO => interaction = crate::doc::interaction(&r),
+            rt::TEXT_INTERACTIVE_INFO => {
+                if let (Some(i), Some(from), Some(to)) = (interaction.take(), r.u32(0), r.u32(4)) {
+                    b.links.push((from, to, i));
+                }
+            }
             rt::OUTLINE_TEXT_REF => b.outline_ref = r.u32(0),
             rt::SLIDE_NUMBER_MC => b.fields.extend(r.u32(0).map(|p| (p, FieldKind::SlideNumber))),
             rt::DATETIME_MC | rt::GENERIC_DATE_MC => b.fields.extend(r.u32(0).map(|p| (p, FieldKind::DateTime))),
@@ -502,6 +518,12 @@ fn read_style_runs(r: &Rec, total: u32, b: &mut TextBlock) {
     }
 }
 
+/// A margin or indent in master units. One past the seven inches a file may ask for is damage, and
+/// would push the text off its box.
+fn margin(v: u16) -> Option<u16> {
+    (v <= 4032).then_some(v)
+}
+
 fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
     let mut out = [(None, None); 5];
     let mut c = Cursor::new(r.data);
@@ -518,10 +540,10 @@ fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
     for (l, slot) in out.iter_mut().enumerate() {
         let l = l as u32;
         if bit(m, 3 + l) {
-            slot.0 = c.u16();
+            slot.0 = c.u16().and_then(margin);
         }
         if bit(m, 8 + l) {
-            slot.1 = c.u16();
+            slot.1 = c.u16().and_then(margin);
         }
     }
     out

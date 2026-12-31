@@ -50,7 +50,7 @@ fn seed(fields: &mut DialogFields, on: &str, link: Option<&Hyperlink>, slides: &
     let mut show = shows.first().map_or("", String::as_str);
     let mut path = "";
     match link.map(|link| &link.action) {
-        None | Some(Action::NoAction) => kind = "none",
+        None | Some(Action::NoAction | Action::Other { .. }) => kind = "none",
         Some(Action::NextSlide) => {}
         Some(Action::PreviousSlide) => target = "previous",
         Some(Action::FirstSlide) => target = "first",

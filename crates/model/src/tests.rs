@@ -37,6 +37,28 @@ fn placeholder_inherits_position_and_styles() {
     assert_eq!(body.anchor, Some(text::Anchor::Bottom));
 }
 
+/// A placeholder that belongs to none of its layout's (the largest `idx`) takes its place from the
+/// master, even when the layout has one of its kind.
+#[test]
+fn a_placeholder_of_no_layout_takes_its_place_from_the_master() {
+    let mut p = Presentation::default();
+    let of_layout = |s: &Shape| s.ph_type() == Some(PhType::Title);
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    let layout = master.layouts.iter_mut().find(|l| l.shapes.iter().any(of_layout)).unwrap();
+    let id = layout.id;
+    let moved = Xfrm::new(1.0, 2.0, 30.0, 40.0);
+    layout.shapes.iter_mut().find(|s| of_layout(s)).unwrap().xfrm = Some(moved);
+    let of_master = master.shapes.iter().find(|s| of_layout(s)).unwrap().xfrm;
+    std::sync::Arc::make_mut(&mut p.slides[0]).layout = id;
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    let place = |idx| {
+        let s = Shape { ph: Some(Placeholder { kind: PhType::Title, idx, ..Default::default() }), ..Default::default() };
+        resolve::xfrm(&ctx, &s)
+    };
+    assert_eq!(Some(place(0)), Some(moved));
+    assert_eq!(Some(place(u32::MAX)), of_master);
+}
+
 #[test]
 fn body_levels_from_master() {
     let mut p = Presentation::default();
@@ -460,6 +482,28 @@ fn a_layout_colour_map_override_applies_to_its_slides() {
     let l = m.layout(layout).unwrap();
     assert_eq!(Ctx::for_layout(&p, m, l).color(&ColorRef::scheme(SchemeSlot::Bg1), None), colors.get(SchemeSlot::Dk1));
     assert_eq!(Ctx::for_master(&p, m).color(&ColorRef::scheme(SchemeSlot::Bg1), None), colors.get(SchemeSlot::Lt1));
+}
+
+/// A layout with colours of its own gives them to its slides, but not to one with its own colour map.
+#[test]
+fn a_layouts_own_theme_colours_apply_to_its_slides() {
+    let mut p = Presentation::default();
+    let layout = p.slides[0].layout;
+    let m = std::sync::Arc::make_mut(&mut p.masters[0]);
+    let theme = m.theme.colors.clone();
+    let with = |rgb: crate::Rgba| {
+        let mut colors = theme.clone();
+        colors.set(SchemeSlot::Accent1, rgb);
+        Some(colors)
+    };
+    let (red, blue) = (crate::Rgba::rgb(255, 0, 0), crate::Rgba::rgb(0, 0, 255));
+    m.layouts.iter_mut().find(|l| l.id == layout).unwrap().theme_colors = with(red);
+    let accent = |s: &Slide| Ctx::for_slide(&p, s).unwrap().color(&ColorRef::scheme(SchemeSlot::Accent1), None);
+    let plain: Slide = (*p.slides[0]).clone();
+    assert_eq!(accent(&plain), red);
+    let mapped = Slide { color_map: Some(vec![("bg1".into(), "lt1".into())]), ..plain.clone() };
+    assert_eq!(accent(&mapped), theme.get(SchemeSlot::Accent1));
+    assert_eq!(accent(&Slide { theme_colors: with(blue), ..mapped }), blue);
 }
 
 #[test]

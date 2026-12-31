@@ -135,7 +135,7 @@ fn copy_inner(s: &mut Session, p: &Value) -> Result<String> {
     let plain = shapes.iter().filter_map(|x| x.text.as_ref().map(|t| t.text())).collect::<Vec<_>>().join("\n");
     // The theme of what is being edited: a slide's or layout's colour map, else the master's.
     let source_theme = super::text::ctx_for(&st.doc, &st.selection).map(|ctx| crate::SourceTheme {
-        colors: ctx.master.theme.colors.clone(),
+        colors: ctx.colors.clone(),
         color_map: ctx.color_map.clone(),
         fonts: ctx.master.theme.fonts.clone(),
     });

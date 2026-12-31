@@ -422,8 +422,8 @@ impl ShowState {
                 self.custom = Some(name.clone());
                 return LinkJump::Show(self.goto(pres, i));
             }
-            // Programs and media actions aren't followed.
-            Action::Program { .. } | Action::PlayMedia | Action::NoAction => None,
+            // Programs, media and other actions aren't followed.
+            Action::Program { .. } | Action::PlayMedia | Action::NoAction | Action::Other { .. } => None,
         };
         match target {
             Some(i) => LinkJump::Show(self.goto(pres, i)),

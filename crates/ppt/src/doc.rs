@@ -46,6 +46,12 @@ pub mod rt {
     pub const HEADERS_FOOTERS: u16 = 0x0FD9;
     pub const HEADERS_FOOTERS_ATOM: u16 = 0x0FDA;
     pub const SLIDE_LIST_WITH_TEXT: u16 = 0x0FF0;
+    pub const EX_OBJ_LIST: u16 = 0x0409;
+    pub const EX_HYPERLINK_ATOM: u16 = 0x0FD3;
+    pub const EX_HYPERLINK: u16 = 0x0FD7;
+    pub const TEXT_INTERACTIVE_INFO: u16 = 0x0FDF;
+    pub const INTERACTIVE_INFO: u16 = 0x0FF2;
+    pub const INTERACTIVE_INFO_ATOM: u16 = 0x0FF3;
     pub const USER_EDIT: u16 = 0x0FF5;
     pub const CURRENT_USER: u16 = 0x0FF6;
     pub const DATETIME_MC: u16 = 0x0FF7;
@@ -88,6 +94,49 @@ pub struct Listed<'a> {
     /// The outline text stored in the list after its `SlidePersistAtom` (placeholders point at it
     /// with an `OutlineTextRefAtom`).
     pub outline: Vec<Records<'a>>,
+}
+
+/// Where a link goes (`ExHyperlinkContainer`): a file or address, and a place in it. A place alone
+/// is in this presentation.
+#[derive(Clone, Debug, Default)]
+pub struct ExLink {
+    pub target: String,
+    pub location: String,
+}
+
+/// The document's links by id.
+pub fn ex_links(document: &Rec) -> HashMap<u32, ExLink> {
+    let mut out = HashMap::new();
+    let Some(list) = document.child(rt::EX_OBJ_LIST) else { return out };
+    for h in list.children_of(rt::EX_HYPERLINK) {
+        let Some(id) = h.child(rt::EX_HYPERLINK_ATOM).and_then(|a| a.u32(0)) else { continue };
+        let string = |instance| {
+            h.children_of(rt::CSTRING)
+                .find(|c| c.instance == instance)
+                .map(|c| String::from_utf16_lossy(&cstring_units(c.data).collect::<Vec<u16>>()))
+                .unwrap_or_default()
+        };
+        out.entry(id).or_insert_with(|| ExLink { target: string(1), location: string(3) });
+    }
+    out
+}
+
+/// A click on something, or the pointer over it (`InteractiveInfoAtom`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Interaction {
+    pub hover: bool,
+    /// `InteractiveInfoActionEnum`.
+    pub action: u8,
+    /// `InteractiveInfoJumpEnum`.
+    pub jump: u8,
+    /// The link's id in [`ex_links`].
+    pub link: u32,
+}
+
+/// The interaction of an `InteractiveInfo` container.
+pub fn interaction(r: &Rec) -> Option<Interaction> {
+    let a = r.child(rt::INTERACTIVE_INFO_ATOM)?;
+    Some(Interaction { hover: r.instance == 1, link: a.u32(4)?, action: a.u8(8)?, jump: a.u8(10)? })
 }
 
 /// The parsed structure of a `.ppt`.
@@ -349,19 +398,23 @@ pub fn headers_footers(container: &Rec) -> Option<HeadersFooters> {
     })
 }
 
+/// The records of the `___PPT9` tag in `parent`: what PowerPoint 2000 added to it.
+pub fn ppt9<'a>(parent: &Rec<'a>) -> Option<Records<'a>> {
+    let tag = parent
+        .child(rt::PROG_TAGS)?
+        .children_of(rt::PROG_BINARY_TAG)
+        .find(|tag| tag.child(rt::CSTRING).is_some_and(|name| cstring_units(name.data).eq("___PPT9".encode_utf16())))?;
+    // The tag's data is an atom whose body holds records.
+    tag.child(rt::BINARY_TAG_DATA).map(|data| Records::new(data.data))
+}
+
 /// The PowerPoint 2000 paragraph formatting of the slides' outline text ([MS-PPT] §2.4.22.10,
 /// the document's `___PPT9` tag): by slide id and text type, one `StyleTextProp9Atom` for each of
 /// the slide's outline blocks of that type, in order.
 pub fn outline_numbering(document: &Rec) -> HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> {
     let mut out: HashMap<(u32, u32), Vec<Vec<crate::text::Pf9>>> = HashMap::new();
-    let tags = document.child(rt::LIST).and_then(|l| l.child(rt::PROG_TAGS));
-    let Some(tags) = tags else { return out };
-    let ppt9 = tags
-        .children_of(rt::PROG_BINARY_TAG)
-        .find(|tag| tag.child(rt::CSTRING).is_some_and(|name| cstring_units(name.data).eq("___PPT9".encode_utf16())));
-    let Some(data) = ppt9.and_then(|t| t.child(rt::BINARY_TAG_DATA)) else { return out };
-    // The tag's data is an atom whose body holds records.
-    for props in Records::new(data.data).filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
+    let Some(ppt9) = document.child(rt::LIST).and_then(|l| ppt9(&l)) else { return out };
+    for props in ppt9.filter(|r| r.kind == rt::OUTLINE_TEXT_PROPS9) {
         let mut header = None;
         for r in props.children() {
             if r.kind == rt::OUTLINE_TEXT_PROPS_HEADER {

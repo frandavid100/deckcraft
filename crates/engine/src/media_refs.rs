@@ -34,6 +34,10 @@ macro_rules! walkers {
             if let Some(a) = &$($m)? p.artistic {
                 f(&$($m)? a.original);
             }
+            if let Some(l) = &$($m)? p.layer {
+                f(&$($m)? l.original);
+                f(&$($m)? l.made);
+            }
         }
 
         pub fn fill(x: &$($m)? Fill, f: &mut F) {
@@ -215,25 +219,35 @@ macro_rules! walkers {
             }
         }
 
-        /// A slide: shapes, background, transition and animation sounds, notes and their page.
-        pub fn slide(s: &$($m)? Slide, f: &mut F) {
-            shapes(&$($m)? s.shapes, f);
-            background(&$($m)? s.background, f);
-            if let Some(t) = &$($m)? s.transition
+        /// The sounds of a transition and of animations.
+        fn played(
+            transition: &$($m)? Option<deckcraft_model::Transition>,
+            animations: &$($m)? Vec<deckcraft_model::Animation>,
+            timing: &$($m)? Option<deckcraft_model::KeptTiming>,
+            f: &mut F,
+        ) {
+            if let Some(t) = transition
                 && let Some(id) = &$($m)? t.sound
             {
                 f(id);
             }
-            for a in &$($m)? s.animations {
+            for a in animations {
                 if let Some(id) = &$($m)? a.sound {
                     f(id);
                 }
             }
-            if let Some(t) = &$($m)? s.timing {
+            if let Some(t) = timing {
                 for (_, _, id) in &$($m)? t.media {
                     f(id);
                 }
             }
+        }
+
+        /// A slide: shapes, background, transition and animation sounds, notes and their page.
+        pub fn slide(s: &$($m)? Slide, f: &mut F) {
+            shapes(&$($m)? s.shapes, f);
+            background(&$($m)? s.background, f);
+            played(&$($m)? s.transition, &$($m)? s.animations, &$($m)? s.timing, f);
             text(&$($m)? s.notes, f);
             if let Some(n) = &$($m)? s.notes_page {
                 shapes(&$($m)? n.shapes, f);
@@ -244,6 +258,7 @@ macro_rules! walkers {
         pub fn layout(l: &$($m)? Layout, f: &mut F) {
             shapes(&$($m)? l.shapes, f);
             background(&$($m)? l.background, f);
+            played(&$($m)? l.transition, &$($m)? l.animations, &$($m)? l.timing, f);
         }
 
         pub fn theme(t: &$($m)? Theme, f: &mut F) {
@@ -263,6 +278,7 @@ macro_rules! walkers {
             theme(&$($m)? m.theme, f);
             shapes(&$($m)? m.shapes, f);
             background(&$($m)? m.background, f);
+            played(&$($m)? m.transition, &$($m)? m.animations, &$($m)? m.timing, f);
             list(&$($m)? m.title_style, f);
             list(&$($m)? m.body_style, f);
             list(&$($m)? m.other_style, f);

@@ -188,6 +188,10 @@ fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
         adjust: picture_adjust_to(&p.adjust),
         upright: p.upright,
         artistic: p.artistic.as_ref().map(|a| cd_style::Artistic { effect: a.effect.clone(), original: media_id_to(a.original) }),
+        layer: p
+            .layer
+            .as_deref()
+            .map(|l| Box::new(cd_style::PictureLayer { original: media_id_to(l.original), made: media_id_to(l.made), effects: l.effects.clone() })),
     }
 }
 
@@ -201,6 +205,9 @@ fn picture_fill_from(p: cd_style::PictureFill) -> dm_style::PictureFill {
         adjust: picture_adjust_from(p.adjust),
         upright: p.upright,
         artistic: p.artistic.map(|a| dm_style::Artistic { effect: a.effect, original: media_id_from(a.original) }),
+        layer: p
+            .layer
+            .map(|l| Box::new(dm_style::PictureLayer { original: media_id_from(l.original), made: media_id_from(l.made), effects: l.effects })),
     }
 }
 
@@ -672,6 +679,7 @@ fn action_to(a: &dm_text::Action) -> cd_text::Action {
         dm_text::Action::Program { path } => cd_text::Action::Program { path: path.clone() },
         dm_text::Action::PlayMedia => cd_text::Action::PlayMedia,
         dm_text::Action::NoAction => cd_text::Action::NoAction,
+        dm_text::Action::Other { action, target } => cd_text::Action::Other { action: action.clone(), target: target.clone() },
     }
 }
 
@@ -689,6 +697,7 @@ fn action_from(a: cd_text::Action) -> dm_text::Action {
         cd_text::Action::Program { path } => dm_text::Action::Program { path },
         cd_text::Action::PlayMedia => dm_text::Action::PlayMedia,
         cd_text::Action::NoAction => dm_text::Action::NoAction,
+        cd_text::Action::Other { action, target } => dm_text::Action::Other { action, target },
     }
 }
 
@@ -1919,6 +1928,7 @@ fn shape_to(s: &deckcraft_model::Shape) -> craft_pptx::Shape {
         text: s.text.as_ref().map(text_body_to),
         hidden: s.hidden,
         locked: s.locked,
+        kept_locks: s.kept_locks,
         text_box: s.text_box,
         descr: s.descr.clone(),
         title: s.title.clone(),
@@ -1954,6 +1964,7 @@ fn shape_from(s: craft_pptx::Shape) -> deckcraft_model::Shape {
         text: s.text.map(text_body_from),
         hidden: s.hidden,
         locked: s.locked,
+        kept_locks: s.kept_locks,
         text_box: s.text_box,
         descr: s.descr,
         title: s.title,
@@ -2009,6 +2020,22 @@ fn comment_from(c: craft_pptx::Comment) -> deckcraft_model::Comment {
     }
 }
 
+fn timing_to(t: &deckcraft_model::KeptTiming) -> craft_pptx::KeptTiming {
+    craft_pptx::KeptTiming {
+        xml: t.xml.clone(),
+        shapes: t.shapes.iter().map(|(i, s)| (*i, shape_id_to(*s))).collect(),
+        media: t.media.iter().map(|(i, k, m)| (i.clone(), k.clone(), media_id_to(*m))).collect(),
+    }
+}
+
+fn timing_from(t: craft_pptx::KeptTiming) -> deckcraft_model::KeptTiming {
+    deckcraft_model::KeptTiming {
+        xml: t.xml,
+        shapes: t.shapes.into_iter().map(|(i, s)| (i, shape_id_from(s))).collect(),
+        media: t.media.into_iter().map(|(i, k, m)| (i, k, media_id_from(m))).collect(),
+    }
+}
+
 fn slide_to(s: &deckcraft_model::Slide) -> craft_pptx::Slide {
     craft_pptx::Slide {
         id: slide_id_to(s.id),
@@ -2020,11 +2047,7 @@ fn slide_to(s: &deckcraft_model::Slide) -> craft_pptx::Slide {
         show_master_shapes: s.show_master_shapes,
         transition: s.transition.as_ref().map(transition_to),
         animations: s.animations.iter().map(animation_to).collect(),
-        timing: s.timing.as_ref().map(|t| craft_pptx::KeptTiming {
-            xml: t.xml.clone(),
-            shapes: t.shapes.iter().map(|(i, s)| (*i, shape_id_to(*s))).collect(),
-            media: t.media.iter().map(|(i, k, m)| (i.clone(), k.clone(), media_id_to(*m))).collect(),
-        }),
+        timing: s.timing.as_ref().map(timing_to),
         notes: text_body_to(&s.notes),
         has_notes_slide: s.has_notes_slide,
         notes_page: s.notes_page.as_ref().map(|n| {
@@ -2037,6 +2060,7 @@ fn slide_to(s: &deckcraft_model::Slide) -> craft_pptx::Slide {
         }),
         comments: s.comments.iter().map(comment_to).collect(),
         color_map: s.color_map.clone(),
+        theme_colors: s.theme_colors.clone(),
         tags: s.tags.clone(),
         raw_ext: s.raw_ext.clone(),
     }
@@ -2053,11 +2077,7 @@ fn slide_from(s: craft_pptx::Slide) -> deckcraft_model::Slide {
         show_master_shapes: s.show_master_shapes,
         transition: s.transition.map(transition_from),
         animations: s.animations.into_iter().map(animation_from).collect(),
-        timing: s.timing.map(|t| deckcraft_model::KeptTiming {
-            xml: t.xml,
-            shapes: t.shapes.into_iter().map(|(i, s)| (i, shape_id_from(s))).collect(),
-            media: t.media.into_iter().map(|(i, k, m)| (i, k, media_id_from(m))).collect(),
-        }),
+        timing: s.timing.map(timing_from),
         notes: text_body_from(s.notes),
         has_notes_slide: s.has_notes_slide,
         notes_page: s.notes_page.map(|n| {
@@ -2070,6 +2090,7 @@ fn slide_from(s: craft_pptx::Slide) -> deckcraft_model::Slide {
         }),
         comments: s.comments.into_iter().map(comment_from).collect(),
         color_map: s.color_map,
+        theme_colors: s.theme_colors,
         tags: s.tags,
         raw_ext: s.raw_ext,
     }
@@ -2119,6 +2140,11 @@ fn layout_to(l: &deckcraft_model::Layout) -> craft_pptx::Layout {
         show_master_shapes: l.show_master_shapes,
         preserve: l.preserve,
         color_map: l.color_map.clone(),
+        theme_colors: l.theme_colors.clone(),
+        transition: l.transition.as_ref().map(transition_to),
+        animations: l.animations.iter().map(animation_to).collect(),
+        timing: l.timing.as_ref().map(timing_to),
+        header_footer: l.header_footer.clone(),
         raw_ext: l.raw_ext.clone(),
     }
 }
@@ -2133,6 +2159,11 @@ fn layout_from(l: craft_pptx::Layout) -> deckcraft_model::Layout {
         show_master_shapes: l.show_master_shapes,
         preserve: l.preserve,
         color_map: l.color_map,
+        theme_colors: l.theme_colors,
+        transition: l.transition.map(transition_from),
+        animations: l.animations.into_iter().map(animation_from).collect(),
+        timing: l.timing.map(timing_from),
+        header_footer: l.header_footer,
         raw_ext: l.raw_ext,
     }
 }
@@ -2150,6 +2181,10 @@ pub(crate) fn master_to_craft(m: &deckcraft_model::Master) -> craft_pptx::Master
         layouts: m.layouts.iter().map(layout_to).collect(),
         color_map: m.color_map.clone(),
         preserve: m.preserve,
+        transition: m.transition.as_ref().map(transition_to),
+        animations: m.animations.iter().map(animation_to).collect(),
+        timing: m.timing.as_ref().map(timing_to),
+        header_footer: m.header_footer.clone(),
         raw_ext: m.raw_ext.clone(),
     }
 }
@@ -2167,6 +2202,10 @@ fn master_from(m: craft_pptx::Master) -> deckcraft_model::Master {
         layouts: m.layouts.into_iter().map(layout_from).collect(),
         color_map: m.color_map,
         preserve: m.preserve,
+        transition: m.transition.map(transition_from),
+        animations: m.animations.into_iter().map(animation_from).collect(),
+        timing: m.timing.map(timing_from),
+        header_footer: m.header_footer,
         raw_ext: m.raw_ext,
     }
 }
@@ -2272,6 +2311,7 @@ pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Pr
             })
             .collect(),
         guides: p.guides.iter().map(|g| craft_pptx::DrawGuide { vertical: g.vertical, pos: g.pos }).collect(),
+        settings: p.settings.clone(),
         raw_ext: p.raw_ext.clone(),
     }
 }
@@ -2399,6 +2439,7 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
             })
             .collect(),
         guides: p.guides.into_iter().map(|g| deckcraft_model::DrawGuide { vertical: g.vertical, pos: g.pos }).collect(),
+        settings: p.settings,
         raw_ext: p.raw_ext,
     }
 }

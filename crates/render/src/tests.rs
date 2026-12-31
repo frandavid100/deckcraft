@@ -392,6 +392,27 @@ fn stacked_areas_do_not_cover_those_under_them() {
     assert!(red > 5000 && blue > 5000, "{red} {blue}");
 }
 
+/// Where an area has no value the next one takes its place, and covers no more than that.
+#[test]
+fn a_stacked_area_without_a_value_leaves_its_place_to_the_next() {
+    let mut c = Chart::sample(ChartType::StackedArea);
+    let series = |mid, rgb| deckcraft_model::chart::Series {
+        values: vec![Some(10.0), mid, Some(10.0)],
+        fill: Some(Fill::solid(ColorRef::rgb(rgb))),
+        ..Default::default()
+    };
+    c.categories = vec!["a".into(), "b".into(), "c".into()];
+    c.series = vec![series(None, Rgba::rgb(255, 0, 0)), series(Some(10.0), Rgba::rgb(0, 0, 255))];
+    (c.title, c.legend, c.gridlines) = (None, None, false);
+    let chart =
+        Shape { id: ShapeId(783), xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![chart]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let count = |f: fn([u8; 4]) -> bool| (100..400).flat_map(|y| (100..500).map(move |x| (x, y))).filter(|(x, y)| f(img.pixel(*x, *y))).count();
+    let (red, blue, both) = (count(|p| p[0] > 240 && p[2] < 60), count(|p| p[2] > 240 && p[0] < 60), count(|p| p[0].min(p[2]) > 20 && p[1] < 20));
+    assert!(red > 5000 && blue > 2 * red - 1000, "{red} {blue}");
+    assert!(both < 300, "no more than the edge between them: {both}");
+}
+
 /// Areas on the secondary axis are a stack of their own, from that axis's zero.
 #[test]
 fn stacked_areas_on_two_axes_are_two_stacks() {
@@ -1817,11 +1838,17 @@ fn a_built_in_style_draws_its_double_border() {
     let mut t = Table::new(3, 1, 200.0, 50.0);
     t.style = "{912C8C85-51F0-491E-9774-3900AFEF0FD7}".into();
     t.last_row = true;
-    let tbl = Shape { id: ShapeId(799), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 150.0)), kind: ShapeKind::Table(t), ..Default::default() };
-    let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 4.0, ..Default::default() });
-    let column: Vec<bool> = (770..830).map(|y| img.pixel(800, y)[..3].iter().any(|v| *v < 200)).collect();
-    let lines = column.windows(2).filter(|w| !w[0] && w[1]).count();
-    assert_eq!(lines, 2, "{column:?}");
+    let lines = |t: &Table| {
+        let kind = ShapeKind::Table(t.clone());
+        let tbl = Shape { id: ShapeId(799), xfrm: Some(Xfrm::new(100.0, 100.0, 200.0, 150.0)), kind, ..Default::default() };
+        let img = render_slide(&deck_with(vec![tbl]), 0, &RenderOpts { scale: 4.0, ..Default::default() });
+        let column: Vec<bool> = (770..830).map(|y| img.pixel(800, y)[..3].iter().any(|v| *v < 200)).collect();
+        column.windows(2).filter(|w| !w[0] && w[1]).count()
+    };
+    assert_eq!(lines(&t), 2);
+    // Without that line, the one under the cell above is seen.
+    t.rows[2].cells[0].borders[2] = Some(deckcraft_model::Line::none());
+    assert_eq!(lines(&t), 1);
 }
 
 #[test]

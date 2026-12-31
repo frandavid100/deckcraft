@@ -337,6 +337,10 @@ pub enum ShapeKind {
     },
 }
 
+fn no_locks(bits: &u16) -> bool {
+    *bits == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Shape {
@@ -355,6 +359,10 @@ pub struct Shape {
     pub text: Option<TextBody>,
     pub hidden: bool,
     pub locked: bool,
+    /// Locks of the file that are not all of Lock (`noChangeAspect` alone…): bit _n_ is the _n_th
+    /// of `craft_pptx::LOCKS`.
+    #[serde(default, skip_serializing_if = "no_locks")]
+    pub kept_locks: u16,
     /// Text box (`txBox="1"`): no fill, wrap off by default.
     pub text_box: bool,
     /// Alt text.
@@ -445,6 +453,7 @@ impl Default for Shape {
             text: None,
             hidden: false,
             locked: false,
+            kept_locks: 0,
             text_box: false,
             descr: String::new(),
             title: String::new(),
@@ -667,6 +676,9 @@ pub struct Slide {
     /// the layout.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_map: Option<Vec<(String, String)>>,
+    /// The colours of a `themeOverride`, used instead of the theme's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_colors: Option<ColorScheme>,
     /// Add-in tags (`p:custDataLst` → `ppt/tags/tagN.xml`): name/value pairs kept for round trip.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<(String, String)>,
@@ -726,6 +738,7 @@ impl Default for Slide {
             notes_page: None,
             comments: vec![],
             color_map: None,
+            theme_colors: None,
             tags: vec![],
             raw_ext: None,
         }
@@ -820,6 +833,20 @@ pub struct Layout {
     /// (dark "section" layouts map `bg1` to `dk1`); None follows the master.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_map: Option<Vec<(String, String)>>,
+    /// The colours of a `themeOverride`, used instead of the theme's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_colors: Option<ColorScheme>,
+    /// The transition a new slide starts with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
+    /// Its shapes' effects, which play on every slide before the slide's own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<Animation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<KeptTiming>,
+    /// `p:hf`: which of the date, footer and number a new slide gets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header_footer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
 }
@@ -855,6 +882,17 @@ pub struct Master {
     /// `bg1`→`lt1` etc. Default mapping when empty.
     pub color_map: Vec<(String, String)>,
     pub preserve: bool,
+    /// The transition a new slide starts with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
+    /// Its shapes' effects, which play on every slide before the slide's own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<Animation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<KeptTiming>,
+    /// `p:hf`: which of the date, footer and number a new slide gets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header_footer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
 }
@@ -874,11 +912,15 @@ impl Master {
     /// The theme's colour scheme with `map` (a layout's or slide's override, or the master's own)
     /// applied.
     pub fn scheme_with(&self, map: &[(String, String)]) -> ColorScheme {
-        let mut s = self.theme.colors.clone();
+        self.scheme_of(&self.theme.colors, map)
+    }
+    /// [`Master::scheme_with`] for a layout or slide with `colors` of its own.
+    pub fn scheme_of(&self, colors: &ColorScheme, map: &[(String, String)]) -> ColorScheme {
+        let mut s = colors.clone();
         if map.is_empty() {
             return s;
         }
-        let base = self.theme.colors.clone();
+        let base = colors.clone();
         for (alias, slot) in [
             (SchemeSlot::Bg1, SchemeSlot::Lt1),
             (SchemeSlot::Tx1, SchemeSlot::Dk1),
@@ -1081,6 +1123,9 @@ pub struct Presentation {
     /// Drawing guides (View › Guides), shared by every slide (`p:guideLst` in viewProps).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guides: Vec<DrawGuide>,
+    /// Settings of the presentation nothing here uses (`autoCompressPictures`, `rtl`…), as the file has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<(String, String)>,
     /// Unmodelled presentation-level XML kept for round-trip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,

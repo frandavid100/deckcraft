@@ -413,6 +413,7 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, w: f64, h
             layout: None,
             owner: rctx.owner,
             scheme: master.scheme_with(&color_map),
+            colors: master.theme.colors.clone(),
             color_map,
             text_room: rctx.text_room.clone(),
         }
@@ -1492,8 +1493,11 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
         let mut at = vec![];
         // Whether the series has any x value, found once rather than per point.
         let any_x = s.x_values.iter().flatten().next().is_some();
+        // A stacked area comes down to the one under it where it has no value, so the next one lies on
+        // what is drawn.
+        let no_value = (stacked && area_kind).then_some(0.0);
         for i in 0..ncat {
-            let Some(v) = s.values.get(i).copied().flatten() else { continue };
+            let Some(v) = s.values.get(i).copied().flatten().or(no_value) else { continue };
             let v = if stacked {
                 let base_v = acc.get(i).copied().unwrap_or(0.0);
                 if let Some(a) = acc.get_mut(i) {

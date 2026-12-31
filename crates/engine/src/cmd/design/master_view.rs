@@ -265,7 +265,7 @@ pub(super) fn insert_layout(s: &mut Session, p: &Value) -> Result<Value> {
                 show_master_shapes: true,
                 preserve: true,
                 color_map: None,
-                raw_ext: None,
+                ..Default::default()
             },
         );
         sel.target = Target::Layout { master: mi, layout: at.min(m.layouts.len().saturating_sub(1)) };
