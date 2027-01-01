@@ -21,6 +21,7 @@ use deckcraft_model::{
 use crate::doc::{self, Doc, Listed, rt};
 use crate::draw::{self, Props, RawShape, prop};
 use crate::geom;
+use crate::ole::{self, Object};
 use crate::record::{MAX_DEPTH, Rec};
 use crate::text::{self, Cf, FieldKind, Pf, StyleSheet, TextBlock, TextColor, ty};
 
@@ -90,6 +91,11 @@ struct Ctx<'a> {
     master_props: HashMap<(u32, u32), Props<'a>>,
     /// The shapes of the drawing being converted, by the id they have in the file.
     drawn: HashMap<u32, ShapeId>,
+    /// The objects of other programs by their id, and their storages already added.
+    objects: HashMap<u32, Object<'a>>,
+    stored: HashMap<u32, Option<MediaId>>,
+    /// Bytes the storages can still take.
+    room: usize,
 }
 
 pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
@@ -113,6 +119,9 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         slide_ids: HashMap::new(),
         master_props: HashMap::new(),
         drawn: HashMap::new(),
+        objects: d.objects.iter().map(|o| (o.id, o.clone())).collect(),
+        stored: HashMap::new(),
+        room: ole::MAX_OBJECTS,
     };
     let environment = d.document.child(rt::ENVIRONMENT);
     if let Some(hf) = doc::headers_footers(&d.document) {
@@ -625,6 +634,9 @@ impl<'a> Ctx<'a> {
             // An empty placeholder draws nothing (its prompt shows only while editing).
             s.text = Some(TextBody::default());
         }
+        if let Some(id) = raw.object {
+            self.embed(&mut s, id);
+        }
         // fGtext: the property is the shape's text, and not one it had once.
         if let Some(text) = props
             .string(prop::WORD_ART_TEXT)
@@ -633,6 +645,38 @@ impl<'a> Ctx<'a> {
             word_art(&mut s, raw.shape_type, &text, &props);
         }
         Some(s)
+    }
+
+    /// Puts the object `id` behind the picture that `s` is of it.
+    fn embed(&mut self, s: &mut Shape, id: u32) {
+        let (Some(at), Some(object)) = (&s.xfrm, self.objects.get(&id)) else { return };
+        let picture = match &s.kind {
+            ShapeKind::Picture { fill } => Some(fill),
+            ShapeKind::Shape if s.text.as_ref().is_none_or(TextBody::is_empty) => None,
+            _ => return,
+        };
+        // An object can't carry a link here, and one is easier to miss.
+        if s.click.is_some() || s.hover.is_some() {
+            return;
+        }
+        let Some(xml) = ole::frame(object, at, picture, s.fill.as_ref(), s.line.as_ref()) else { return };
+        let (preview, label) = (picture.map(|p| p.media), if object.program.is_empty() { "Object".into() } else { object.program.clone() });
+        let stored = match self.stored.get(&id) {
+            Some(stored) => *stored,
+            None => {
+                let bytes = object.storage.and_then(|r| ole::storage(&r, self.room));
+                self.room -= bytes.as_ref().map_or(0, Vec::len);
+                let stored = bytes.and_then(|b| self.p.add_media(&format!("oleObject{id}.bin"), ole::CONTENT_TYPE, b));
+                self.stored.insert(id, stored);
+                stored
+            }
+        };
+        let Some(stored) = stored else { return };
+        let mut parts = vec![(ole::OBJECT.into(), ole::relationship("oleObject"), stored)];
+        parts.extend(preview.map(|p| (ole::PICTURE.into(), ole::relationship("image"), p)));
+        s.kind = ShapeKind::Opaque { xml, preview, label, parts };
+        s.ph = None;
+        s.effects = None;
     }
 
     /// A picture's brightness, contrast, recolouring and transparent colour.
