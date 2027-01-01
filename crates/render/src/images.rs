@@ -13,6 +13,12 @@ use vello_cpu::Pixmap;
 
 const BUDGET: usize = 512 << 20;
 
+/// Past this, pictures that none of the last [`RECENT`] renders used are dropped: going back to
+/// their slide decodes them again. Those in use stay, up to [`BUDGET`], so that editing a slide
+/// with many photos doesn't decode them after every change.
+const KEPT: usize = 128 << 20;
+const RECENT: usize = 4;
+
 /// Largest straight-RGBA picture a decode may produce (bytes, 4 per pixel). Checked from the
 /// header before decoding and again before the conversion to RGBA, which the decoder's own
 /// allocation limit doesn't cover (a grey image converts to four times its decoded size).
@@ -36,6 +42,8 @@ struct Cache {
     map: HashMap<(usize, u32, u64), Entry>,
     bytes: usize,
     clock: u64,
+    /// The clock when each of the last renders started, oldest first.
+    renders: [u64; RECENT],
     /// Failed sources by address; each holds its bytes so the address can't be reused while it
     /// is listed. `bad_order` is oldest first; `bad_bytes` their encoded size.
     bad: HashMap<usize, Arc<Vec<u8>>>,
@@ -85,6 +93,14 @@ static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 fn with<R>(f: impl FnOnce(&mut Cache) -> R) -> R {
     let mut g = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     f(g.get_or_insert_with(Cache::default))
+}
+
+/// Called as each render starts, to know which pictures are in use.
+pub(crate) fn start_render() {
+    with(|c| {
+        c.renders.rotate_left(1);
+        c.renders[RECENT - 1] = c.clock;
+    });
 }
 
 fn adjust_key(a: &PictureAdjust) -> u64 {
@@ -208,6 +224,18 @@ impl Cache {
         self.bytes = self.bytes.saturating_sub(freed);
         self.bad_bytes = self.bad_bytes.saturating_sub(bad);
     }
+
+    fn drop_oldest(&mut self) {
+        while self.bytes > KEPT && self.map.len() > 1 {
+            let Some((&oldest, entry)) = self.map.iter().min_by_key(|(_, e)| e.stamp) else { break };
+            if self.bytes <= BUDGET && entry.stamp > self.renders[0] {
+                break;
+            }
+            if let Some(e) = self.map.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(e.size());
+            }
+        }
+    }
 }
 
 impl Entry {
@@ -225,6 +253,11 @@ fn fits(w: u32, h: u32, max: u64) -> bool {
 /// Decode a raster picture to RGBA, refusing (before decoding, by its header, and again before
 /// the RGBA conversion) any whose RGBA would exceed `max` bytes.
 fn decode_raster(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
+    decode_pixels(bytes, max).and_then(into_rgba)
+}
+
+/// [`decode_raster`], in the picture's own pixel format.
+fn decode_pixels(bytes: &[u8], max: u64) -> Option<image::DynamicImage> {
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     if let Ok((w, h)) = reader.into_dimensions()
         && !fits(w, h, max)
@@ -232,12 +265,15 @@ fn decode_raster(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
         return None;
     }
     if let Some(img) = inks::decode(bytes, max) {
-        return Some(img);
+        return Some(image::DynamicImage::ImageRgba8(img));
     }
-    let Ok(img) = image::load_from_memory(bytes) else { return salvage::decode(bytes, max) };
-    if !fits(img.width(), img.height(), max) {
-        return None;
-    }
+    let Ok(img) = image::load_from_memory(bytes) else {
+        return salvage::decode(bytes, max).map(image::DynamicImage::ImageRgba8);
+    };
+    fits(img.width(), img.height(), max).then_some(img)
+}
+
+fn into_rgba(img: image::DynamicImage) -> Option<image::RgbaImage> {
     Some(match img {
         // The common case, several times faster than through the crate's color conversions.
         image::DynamicImage::ImageRgb8(rgb) => {
@@ -250,6 +286,27 @@ fn decode_raster(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
         }
         other => other.into_rgba8(),
     })
+}
+
+/// The picture with its longer side near `target` px: a smaller one, or one not much larger, is
+/// left as it is. A photo is made smaller before it becomes RGBA, which would be a second copy of
+/// all of it: one of 90 megapixels takes 260 MB as it is and 340 more as RGBA.
+fn decode_near(bytes: &[u8], target: u32, carrier: Option<&Presentation>) -> Option<image::RgbaImage> {
+    let img = if bytes.len() > 512 << 20 || crate::metafile::is_metafile(bytes) {
+        image::DynamicImage::ImageRgba8(decode_at(bytes, target, carrier)?)
+    } else {
+        decode_pixels(bytes, MAX_RGBA)?
+    };
+    let (w, h) = (img.width(), img.height());
+    if w.max(h) <= target.max(16) || w.max(h) <= 4096.min(target * 2) {
+        return into_rgba(img);
+    }
+    let k = target as f64 / w.max(h) as f64;
+    let (nw, nh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
+    match img {
+        image::DynamicImage::ImageRgb8(rgb) => into_rgba(crate::shrink::triangle(&rgb, nw, nh).into()),
+        other => Some(crate::shrink::triangle(&into_rgba(other)?, nw, nh)),
+    }
 }
 
 /// A raster picture's own size in 96-dpi pixels (so 0.75 pt each), read from its header: its
@@ -425,16 +482,10 @@ fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust, carrier: 
         return Some(decoded);
     }
     let target = 1u32 << bucket;
-    let Some(mut img) = decode_at(bytes, target, carrier) else {
+    let Some(mut img) = decode_near(bytes, target, carrier) else {
         with(|c| c.mark_bad(addr, bytes));
         return None;
     };
-    let (w, h) = img.dimensions();
-    if w.max(h) > target.max(16) && w.max(h) > 4096.min(target * 2) {
-        let k = target as f64 / w.max(h) as f64;
-        let (nw, nh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
-        img = crate::shrink::triangle(&img, nw, nh);
-    }
     apply_adjust(&mut img, adj);
     let visible = img.pixels().any(|p| p[3] != 0);
     let pm = pixmap(&img)?;
@@ -447,12 +498,7 @@ fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust, carrier: 
         if let Some(old) = c.map.insert(key, entry) {
             c.bytes = c.bytes.saturating_sub(old.size());
         }
-        while c.bytes > BUDGET && c.map.len() > 1 {
-            let Some(oldest) = c.map.iter().min_by_key(|(_, e)| e.stamp).map(|(k, _)| *k) else { break };
-            if let Some(e) = c.map.remove(&oldest) {
-                c.bytes = c.bytes.saturating_sub(e.size());
-            }
-        }
+        c.drop_oldest();
     });
     Some((pm, visible))
 }
@@ -875,6 +921,35 @@ mod tests {
         let a = decode_anim(&out, &PictureAdjust::default()).expect("animated");
         assert_eq!(a.frames.len(), GIF_MAX_FRAMES);
         assert_eq!(a.ends.len(), GIF_MAX_FRAMES);
+    }
+
+    #[test]
+    fn only_pictures_in_use_stay_past_the_usual_amount() {
+        // 64 MB each.
+        let pm = Arc::new(Pixmap::new(4096, 4096));
+        let mut c = Cache::default();
+        let draw = |c: &mut Cache, pictures: std::ops::Range<usize>| {
+            c.renders.rotate_left(1);
+            c.renders[RECENT - 1] = c.clock;
+            for i in pictures {
+                c.clock += 1;
+                let entry = Entry { _bytes: Arc::default(), pm: pm.clone(), visible: true, stamp: c.clock };
+                c.bytes += entry.size();
+                c.map.insert((i, 12, 0), entry);
+                c.drop_oldest();
+            }
+        };
+        // A slide with five photos keeps them all.
+        draw(&mut c, 0..5);
+        assert_eq!(c.map.len(), 5);
+        // The next slides, with one each, leave two.
+        for i in 5..12 {
+            draw(&mut c, i..i + 1);
+        }
+        assert!(c.map.len() <= RECENT && c.map.contains_key(&(11, 12, 0)), "{}", c.map.len());
+        // Never more than the whole budget.
+        draw(&mut c, 20..40);
+        assert!(c.bytes <= BUDGET);
     }
 
     /// #873: a GIF whose full-size frames don't all fit the budget plays every frame, smaller,

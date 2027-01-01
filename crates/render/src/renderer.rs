@@ -115,6 +115,7 @@ struct FxSource<'a> {
 
 impl Renderer {
     fn canvas(pres: &Presentation, opts: &RenderOpts, filters: bool) -> (RenderContext, u16, u16, Affine) {
+        crate::images::start_render();
         let (w, h) = output_size(pres, opts);
         let mut ctx = RenderContext::new_with(
             w,
@@ -274,6 +275,7 @@ impl Renderer {
         self.shadow_work = 0;
         self.skip = None;
         self.in_shadow_pass = false;
+        crate::images::start_render();
         let (w, h) = output_size(pres, opts);
         let mut ctx = RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
         let view = Affine::translate((opts.offset.0, opts.offset.1)) * Affine::scale(opts.scale);
