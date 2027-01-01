@@ -1475,6 +1475,7 @@ fn embedded_fonts_round_trip() {
         bold: Some(bold),
         italic: Some(regular),
         bold_italic: None,
+        ..Default::default()
     });
     // The same typeface again is one entry: PowerPoint requires each typeface once.
     p.embedded_fonts.push(deckcraft_model::EmbeddedFont { typeface: "Deck Test Face".into(), regular: Some(bold), ..Default::default() });
