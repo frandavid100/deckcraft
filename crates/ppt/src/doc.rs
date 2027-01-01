@@ -59,6 +59,8 @@ pub mod rt {
     pub const EX_OLE_OBJ_ATOM: u16 = 0x0FC3;
     pub const EX_OLE_EMBED: u16 = 0x0FCC;
     pub const EX_OLE_OBJ_STG: u16 = 0x1011;
+    pub const ANIMATION_INFO: u16 = 0x1014;
+    pub const ANIMATION_INFO_ATOM: u16 = 0x0FF1;
     pub const EX_HYPERLINK_ATOM: u16 = 0x0FD3;
     pub const EX_HYPERLINK: u16 = 0x0FD7;
     pub const TEXT_INTERACTIVE_INFO: u16 = 0x0FDF;
@@ -436,7 +438,7 @@ pub fn ppt9<'a>(parent: &Rec<'a>) -> Option<Records<'a>> {
 }
 
 /// The records of the tag called `name` in `parent`, which hold what a later version added to it.
-fn binary_tag<'a>(parent: &Rec<'a>, name: &str) -> Option<Records<'a>> {
+pub fn binary_tag<'a>(parent: &Rec<'a>, name: &str) -> Option<Records<'a>> {
     let tag = parent
         .child(rt::PROG_TAGS)?
         .children_of(rt::PROG_BINARY_TAG)
