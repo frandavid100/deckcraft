@@ -1,4 +1,5 @@
-//! Windows Metafile and Enhanced Metafile pictures (`image/x-wmf`, `image/x-emf`): parsed by
+//! Windows Metafile and Enhanced Metafile pictures (`image/x-wmf`, `image/x-emf`), and the PICT of
+//! the old Macintosh (`image/pict`): parsed by
 //! `craft-metafile` and drawn as vectors into a bitmap of the size the slide needs, so they go
 //! through the same crop, tile and recolour path as any other picture.
 //!
@@ -28,9 +29,11 @@ const MIN_CELL_PX: f64 = 1.5;
 /// Size of text whose font gives no height (LOGFONT height 0), in text units.
 const DEFAULT_EM: f64 = 12.0;
 
-/// Is `bytes` a WMF or EMF file?
+/// Is `bytes` a WMF or EMF file, or a picture of the old Macintosh (PICT)?
 pub fn is_metafile(bytes: &[u8]) -> bool {
-    craft_metafile::is_metafile(bytes)
+    // A PICT has no signature, only a version that follows 512 bytes of anything, so a photo could
+    // hold one by chance: a file that says it is a raster picture is believed first.
+    craft_metafile::is_metafile(bytes) || (craft_metafile::is_pict(bytes) && image::guess_format(bytes).is_err())
 }
 
 /// Is it a sound EMF with empty bounds? PowerPoint saves one where there was no picture to save: it
@@ -42,6 +45,85 @@ fn draws_nothing(bytes: &[u8]) -> bool {
     word(0) == Some(1) && bytes.get(40..44) == Some(b" EMF") && empty([word(8), word(12), word(16), word(20)])
 }
 
+/// The characters of Mac OS Roman from 0x80 on.
+const MAC_ROMAN: &str = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü\
+†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø\
+¿¡¬√ƒ≈∆«»…\u{A0}ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ\
+‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{F8FF}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ";
+
+/// Give the Symbol text of a PICT its codes back (as U+F000 + code, which is how WMF and EMF have
+/// them). The reader takes every text for Mac OS Roman, but the bytes of Symbol are its own codes: a
+/// sum sign would come out as a fraktur R.
+pub(crate) fn symbol_codes(item: &mut Item) {
+    let Item::Text(t) = item else { return };
+    if !t.font.family.eq_ignore_ascii_case("symbol") {
+        return;
+    }
+    let code = |c: char| {
+        if c == ' ' {
+            None
+        } else if c.is_ascii() {
+            Some(u32::from(c))
+        } else {
+            MAC_ROMAN.chars().zip(0x80..).find(|(m, _)| *m == c).map(|(_, b)| b)
+        }
+    };
+    t.text = t.text.chars().map(|c| code(c).and_then(|b| char::from_u32(0xF000 | b)).unwrap_or(c)).collect();
+}
+
+/// The Unicode character for a code of the fonts that formulas use besides their letters, where the
+/// bullets of `deckcraft_text::symbol_char` have none: the pieces that tall brackets are built from
+/// in Symbol, and the accents and dots of MT Extra.
+fn formula_char(family: &str, c: char) -> Option<char> {
+    let code = match u32::from(c) {
+        c @ 0xF000..=0xF0FF => c & 0xFF,
+        c => c,
+    };
+    if family.eq_ignore_ascii_case("mt extra") {
+        return Some(match code {
+            0x4B => '…',
+            0x4C => '⋯',
+            0x4D => '⋮',
+            0x4F => '⋱',
+            0x68 => 'ℏ',
+            0x6C => 'ℓ',
+            0x6D => '∓',
+            0x72 => '→',
+            _ => return None,
+        });
+    }
+    if !family.eq_ignore_ascii_case("symbol") {
+        return None;
+    }
+    Some(match code {
+        0xBD => '⏐',
+        0xBE => '⎯',
+        0xE6 => '⎛',
+        0xE7 => '⎜',
+        0xE8 => '⎝',
+        0xE9 => '⎡',
+        0xEA => '⎢',
+        0xEB => '⎣',
+        0xEC => '⎧',
+        0xED => '⎨',
+        0xEE => '⎩',
+        0xEF => '⎪',
+        0xF3 => '⌠',
+        0xF4 => '⎮',
+        0xF5 => '⌡',
+        0xF6 => '⎞',
+        0xF7 => '⎟',
+        0xF8 => '⎠',
+        0xF9 => '⎤',
+        0xFA => '⎥',
+        0xFB => '⎦',
+        0xFC => '⎫',
+        0xFD => '⎬',
+        0xFE => '⎭',
+        _ => return None,
+    })
+}
+
 /// Draw the metafile `bytes` into straight RGBA with its longer side `side` px (transparent where
 /// it draws nothing). Its text is drawn with the fonts of the machine and the ones that `carrier`,
 /// the presentation it is in, carries. `None` when it doesn't parse or has no size.
@@ -49,6 +131,9 @@ pub fn rasterize(bytes: &[u8], side: u32, carrier: Option<&Presentation>) -> Opt
     let Some(mut pic) = craft_metafile::parse(bytes).ok().filter(|pic| pic.has_size()) else {
         return draws_nothing(bytes).then(|| image::RgbaImage::new(1, 1));
     };
+    if craft_metafile::sniff(bytes).is_none() {
+        pic.items.iter_mut().for_each(symbol_codes);
+    }
     let side = side.clamp(16, MAX_SIDE) as f64;
     let (pw, ph) = (pic.width as f64, pic.height as f64);
     let k = side / pw.max(ph);
@@ -227,7 +312,25 @@ fn draw_text(ctx: &mut RenderContext, t: &Text, m: Affine, carrier: Option<&Pres
     }
     // Characters as drawn: symbol fonts (Wingdings…) map like bullets; each character takes the
     // face that has it.
-    let chars: Vec<char> = t.text.chars().map(|c| deckcraft_text::symbol_char(&face, family, c).unwrap_or(c)).collect();
+    let chars: Vec<char> = t
+        .text
+        .chars()
+        .map(|c| {
+            // A space has no look-alike: as a symbol it would come out as a bullet.
+            if matches!(c, ' ' | '\u{F020}') {
+                return ' ';
+            }
+            if let Some(u) = formula_char(family, c) {
+                // The font itself, when it is there, draws its own; else any font that has the character.
+                let own = char::from_u32(0xF000 | (u32::from(c) & 0xFF)).filter(|own| face.family.eq_ignore_ascii_case(family) && face.covers(*own));
+                let drawn = own.or_else(|| db.cascade(&[u], std::slice::from_ref(&face), style).covers(u).then_some(u));
+                if let Some(drawn) = drawn {
+                    return drawn;
+                }
+            }
+            deckcraft_text::symbol_char(&face, family, c).unwrap_or(c)
+        })
+        .collect();
     let faces: Vec<Arc<FontFace>> = chars
         .iter()
         .map(|c| {
