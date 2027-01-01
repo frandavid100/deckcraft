@@ -9,6 +9,7 @@ use chrono::NaiveDate;
 use deckcraft_model::Comment;
 
 use crate::PptError;
+use crate::ole::Object;
 use crate::record::{Rec, Records};
 
 pub mod rt {
@@ -54,6 +55,10 @@ pub mod rt {
     pub const HEADERS_FOOTERS_ATOM: u16 = 0x0FDA;
     pub const SLIDE_LIST_WITH_TEXT: u16 = 0x0FF0;
     pub const EX_OBJ_LIST: u16 = 0x0409;
+    pub const EX_OBJ_REF_ATOM: u16 = 0x0BC1;
+    pub const EX_OLE_OBJ_ATOM: u16 = 0x0FC3;
+    pub const EX_OLE_EMBED: u16 = 0x0FCC;
+    pub const EX_OLE_OBJ_STG: u16 = 0x1011;
     pub const EX_HYPERLINK_ATOM: u16 = 0x0FD3;
     pub const EX_HYPERLINK: u16 = 0x0FD7;
     pub const TEXT_INTERACTIVE_INFO: u16 = 0x0FDF;
@@ -161,6 +166,8 @@ pub struct Doc<'a> {
     pub masters: Vec<Listed<'a>>,
     pub slides: Vec<Listed<'a>>,
     pub notes: Vec<Listed<'a>>,
+    /// The objects of other programs.
+    pub objects: Vec<Object<'a>>,
     /// Slides the slide list names but whose objects couldn't be found: what a damaged file lost.
     pub lost: Vec<String>,
 }
@@ -248,7 +255,11 @@ pub fn read<'a>(current_user: &[u8], stream: &'a [u8]) -> Result<Doc<'a>, PptErr
     if lookup_kind(&persist, stream, rt::CRYPT_SESSION) {
         return Err(PptError::Encrypted);
     }
-    let mut doc = Doc { document, masters: vec![], slides: vec![], notes: vec![], lost: vec![] };
+    let mut objects = crate::ole::objects(&document);
+    for o in &mut objects {
+        o.storage = lookup(o.persist).filter(|r| r.kind == rt::EX_OLE_OBJ_STG);
+    }
+    let mut doc = Doc { document, masters: vec![], slides: vec![], notes: vec![], objects, lost: vec![] };
     // Each object is listed once. PowerPoint never lists one twice, and a hostile file that lists a
     // big drawing many times would otherwise have it converted again for every listing (shapes ×
     // listings, from linear input).
