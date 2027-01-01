@@ -71,7 +71,7 @@ fn corpus() -> (Presentation, Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut globe_shape = shape(&mut p, "Globe", 180.0, 240.0, 160.0, 120.0);
     globe_shape.kind = ShapeKind::Model3d { media: globe_id, poster: Some(poster_id) };
     let mut number = shape(&mut p, "Slide number", 360.0, 240.0, 80.0, 28.0);
-    number.text = Some(field("4", "slidenum"));
+    number.text = Some(field("5", "slidenum"));
     let mut date = shape(&mut p, "Date", 360.0, 276.0, 160.0, 28.0);
     date.text = Some(field("14 October 2026", "datetime4"));
     objects.shapes.extend([diagram, embedded, block_shape, globe_shape, number, date]);
@@ -258,7 +258,7 @@ fn media_clips_survive(q: &Presentation) {
 }
 
 fn fields_and_sections_survive(q: &Presentation) {
-    assert_field(q, "Slide number", "slidenum", "4");
+    assert_field(q, "Slide number", "slidenum", "5");
     assert_field(q, "Date", "datetime4", "14 October 2026");
     assert_eq!(q.first_slide_number, 4);
 
@@ -447,7 +447,7 @@ fn an_alternate_content_model_keeps_the_glb_and_its_poster() {
 }
 
 #[test]
-fn an_ink_content_part_still_uses_its_fallback_picture() {
+fn an_ink_content_part_is_kept_and_shows_its_fallback_picture() {
     let poster = png([10, 10, 10]);
     let frame = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="p14"><p:contentPart r:id="rIdInk"><p:nvContentPartPr><p:cNvPr id="50" name="Ink marks"/><p:cNvContentPartPr/><p:nvPr/></p:nvContentPartPr></p:contentPart></mc:Choice><mc:Fallback><p:pic><p:nvPicPr><p:cNvPr id="51" name="Ink poster"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPoster"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></mc:Fallback></mc:AlternateContent>"#;
     let bytes = with_parts(&[("ppt/ink/ink1.xml", b"<ink/>".to_vec()), ("ppt/media/ink-poster.png", poster.clone())], |name, s| {
@@ -466,6 +466,9 @@ fn an_ink_content_part_still_uses_its_fallback_picture() {
     let p = deckcraft_pptx::import(&bytes).expect("import");
     assert!(p.slides[0].shapes.iter().all(|s| s.name != "Ink marks"));
     let s = by_name(&p, "Ink poster");
-    let ShapeKind::Picture { fill } = &s.kind else { panic!("{:?}", s.kind) };
-    assert_eq!(p.media(fill.media).expect("poster").data.as_ref(), poster.as_slice());
+    let ShapeKind::Opaque { preview: Some(preview), .. } = &s.kind else { panic!("{:?}", s.kind) };
+    assert_eq!(p.media(*preview).expect("poster").data.as_ref(), poster.as_slice());
+    let saved = deckcraft_pptx::export(&p).expect("export");
+    assert!(zip_has_payload(&saved, b"<ink/>"), "the strokes were lost");
+    assert!(zip_has_payload(&saved, &poster), "the picture was lost");
 }
