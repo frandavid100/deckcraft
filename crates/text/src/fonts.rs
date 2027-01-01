@@ -24,6 +24,6 @@ pub fn known_face(p: &Presentation, family: &str, style: &str) -> Option<Arc<Fon
 }
 
 /// The face text in `family` is drawn with: a stand-in when neither has it.
-pub(crate) fn face(p: &Presentation, family: &str, style: &str) -> Arc<FontFace> {
+pub fn face(p: &Presentation, family: &str, style: &str) -> Arc<FontFace> {
     known_face(p, family, style).unwrap_or_else(|| FontDb::global().document_face(family, style))
 }

@@ -2620,7 +2620,7 @@ fn metafile_dashed_pen_leaves_gaps() {
     let mut pen = i16s(&[0x0201, 40, 0]);
     pen.extend(0u32.to_le_bytes());
     let recs = vec![(0x02FA, pen), (0x012D, i16s(&[0])), (0x0214, i16s(&[720, 100])), (0x0213, i16s(&[720, 2780]))];
-    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288).expect("raster");
+    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288, None).expect("raster");
     let ink: Vec<bool> = (20..260).map(|x| img.get_pixel(x, 72)[3] > 128).collect();
     assert!(ink.iter().filter(|b| **b).count() > 120, "dashes are drawn");
     assert!(ink.iter().filter(|b| !**b).count() > 30, "with gaps between them");
@@ -2634,7 +2634,7 @@ fn metafile_skewed_bitmap_is_drawn_with_its_transform() {
     let image = std::sync::Arc::new(MetafileImage { width: 2, height: 2, rgba: [255, 0, 0, 255].repeat(4) });
     let xf = Affine::translate((25.0, 25.0)) * Affine::new([1.0, 0.25, 0.2, 1.0, 0.0, 0.0]) * Affine::scale(24.0);
     let bytes = emf(&[Op::Image { image, xf, opacity: 1.0 }], Rect::new(0.0, 0.0, 100.0, 100.0), "DeckCraft", "skewed bitmap").expect("EMF");
-    let img = crate::metafile::rasterize(&bytes, 160).expect("raster");
+    let img = crate::metafile::rasterize(&bytes, 160, None).expect("raster");
     let red: Vec<_> = img.enumerate_pixels().filter(|(_, _, p)| p[0] > 180 && p[1] < 80 && p[3] > 128).collect();
     assert!(red.len() > 100, "the transformed image is visible: {} red pixels", red.len());
     let (min_x, max_x) = red.iter().fold((u32::MAX, 0), |(lo, hi), (x, _, _)| (lo.min(*x), hi.max(*x)));
@@ -2671,7 +2671,7 @@ fn metafile_clip_path_and_nondefault_pen_geometry_are_applied() {
         Op::Unclip,
     ];
     let bytes = emf(&ops, Rect::new(0.0, 0.0, 100.0, 100.0), "DeckCraft", "clipped strokes").expect("EMF");
-    let img = crate::metafile::rasterize(&bytes, 160).expect("raster");
+    let img = crate::metafile::rasterize(&bytes, 160, None).expect("raster");
     assert!(img.get_pixel(80, 40)[0] > 180, "inside the clip path is filled");
     assert_eq!(img.get_pixel(8, 80)[3], 0, "outside the clip path remains transparent");
     assert!(img.pixels().any(|p| p[3] > 128 && p[0] < 80), "square capped bevel and miter strokes are rendered");
@@ -2683,7 +2683,7 @@ fn metafile_text_ink_lands_at_its_reference_point() {
     // aligned at (72, 18) pt.
     let mut recs = font_records(-720, 0, "Arial", 0);
     recs.push(text_record(1440, 360, "HH", &[]));
-    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288).expect("raster");
+    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288, None).expect("raster");
     let (x0, y0, x1, y1) = mf_ink(&img).expect("text ink");
     assert!((144..156).contains(&x0), "left edge at the reference point: {x0}");
     assert!(x1 > x0 + 40 && x1 < 288, "two capitals wide: {x1}");
@@ -2697,14 +2697,14 @@ fn metafile_text_centre_baseline_and_escapement() {
     // TA_CENTER | TA_BASELINE at (72, 36) pt: the ink is centred on 144 px and sits on 72 px.
     let mut recs = font_records(-720, 0, "Arial", 24 | 6);
     recs.push(text_record(1440, 720, "HH", &[]));
-    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288).expect("raster");
+    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288, None).expect("raster");
     let (x0, _, x1, y1) = mf_ink(&img).expect("ink");
     assert!(((x0 + x1) as i32 / 2 - 144).abs() <= 4, "centred: {x0}..{x1}");
     assert!((69..=74).contains(&y1), "on the baseline: {y1}");
     // Escapement 90°: the string runs up the picture.
     let mut recs = font_records(-360, 900, "Arial", 24);
     recs.push(text_record(1440, 1300, "HHHH", &[]));
-    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288).expect("raster");
+    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288, None).expect("raster");
     let (x0, y0, x1, y1) = mf_ink(&img).expect("ink");
     assert!(y1 - y0 > 2 * (x1 - x0), "a vertical run: {x0} {y0} {x1} {y1}");
     assert!(x1 <= 146 && y1 <= 132, "drawn up and left of the baseline origin (144, 130): {x1} {y1}");
@@ -2715,11 +2715,37 @@ fn metafile_text_follows_its_dx_array() {
     // "HH" with the second H a full inch (144 px) after the first: two clumps of ink, a gap between.
     let mut recs = font_records(-360, 0, "Arial", 24);
     recs.push(text_record(360, 720, "HH", &[1440, 100]));
-    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288).expect("raster");
+    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288, None).expect("raster");
     let col_has_ink = |x: u32| (0..img.height()).any(|y| img.get_pixel(x, y)[3] > 128);
     assert!((36..56).any(col_has_ink), "first H at 36 px");
     assert!((180..200).any(col_has_ink), "second H one inch later");
     assert!(!(70..170).any(col_has_ink), "nothing between them");
+}
+
+#[test]
+fn metafile_text_is_drawn_with_the_fonts_of_its_presentation() {
+    let mut recs = font_records(-720, 0, "Font Of One Deck", 24);
+    recs.push(text_record(360, 1000, "AAA", &[]));
+    let picture = std::sync::Arc::new(wmf_with(2880, 1440, &recs));
+    // The same picture, as when a slide is copied from one presentation to another.
+    let deck = |font: Option<&[u8]>| {
+        let mut p = Presentation::default();
+        let media = p.add_media("image1.wmf", "image/x-wmf", vec![]).expect("media");
+        p.media[0].data = picture.clone();
+        let fill = deckcraft_model::style::PictureFill { media, ..Default::default() };
+        std::sync::Arc::make_mut(&mut p.slides[0]).shapes =
+            vec![Shape { xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 200.0)), kind: ShapeKind::Picture { fill }, ..Default::default() }];
+        if let Some(font) = font {
+            let regular = p.add_media("font1.fntdata", "application/x-fontdata", font.to_vec());
+            p.embedded_fonts.push(deckcraft_model::EmbeddedFont { typeface: "Font Of One Deck".into(), regular, ..Default::default() });
+        }
+        p
+    };
+    let (without, with) = (deck(None), deck(Some(include_bytes!("../tests/fixtures/colr-squares.ttf"))));
+    let draw = |p: &Presentation| render_slide(p, 0, &RenderOpts { scale: 0.5, ..Default::default() }).pixels;
+    let stand_in = draw(&without);
+    assert!(draw(&with) != stand_in, "drawn with the font that its presentation carries");
+    assert!(draw(&without) == stand_in, "which is not for the others");
 }
 
 #[test]
@@ -2729,7 +2755,7 @@ fn metafile_symbol_text_draws_a_bullet_not_a_box() {
     for (face, s) in [("Webdings", "n"), ("Wingdings Not Installed", "l")] {
         let mut recs = font_records(-1080, 0, face, 0);
         recs.push(text_record(360, 0, s, &[]));
-        let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288).expect("raster");
+        let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288, None).expect("raster");
         let (x0, y0, x1, y1) = mf_ink(&img).expect("ink");
         assert!(x1 - x0 > 10 && y1 - y0 > 10, "{face}: a sizeable mark: {x0} {y0} {x1} {y1}");
         let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
@@ -2747,7 +2773,7 @@ fn metafile_opaque_text_fills_its_cell() {
     recs.push((0x0102, i16s(&[2])));
     recs.push((0x0201, 0x0000_00FFu32.to_le_bytes().to_vec()));
     recs.push(text_record(1440, 360, " ", &[]));
-    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288).expect("raster");
+    let img = crate::metafile::rasterize(&wmf_with(2880, 1440, &recs), 288, None).expect("raster");
     let p = img.get_pixel(148, 60);
     assert!(p[0] > 200 && p[1] < 60 && p[3] > 200, "cell filled red: {p:?}");
     assert!(img.get_pixel(140, 60)[3] < 50, "nothing left of the cell");
@@ -2769,12 +2795,12 @@ fn metafile_pattern_brush_tiles_and_averages_when_tiny() {
     let recs = vec![(0x0142, brush), (0x012D, i16s(&[0])), (0x012D, i16s(&[0x8008])), (0x041B, i16s(&[1440, 1440, 0, 0]))];
     let bytes = wmf_with(1440, 1440, &recs);
     // 4 px per point: a 0.75 pt cell is 3 px.
-    let img = crate::metafile::rasterize(&bytes, 288).expect("raster");
+    let img = crate::metafile::rasterize(&bytes, 288, None).expect("raster");
     let (a, b) = (img.get_pixel(1, 1), img.get_pixel(4, 1));
     assert!(a[3] > 200 && b[3] > 200);
     assert!((a[0] as i32 - b[0] as i32).abs() > 200, "neighbouring cells alternate: {a:?} {b:?}");
     // Far below one pixel per cell: the average grey.
-    let img = crate::metafile::rasterize(&bytes, 32).expect("raster");
+    let img = crate::metafile::rasterize(&bytes, 32, None).expect("raster");
     let p = img.get_pixel(16, 16);
     assert!((100..156).contains(&p[0]) && p[3] > 200, "average grey: {p:?}");
 }
@@ -3261,7 +3287,7 @@ fn metafile_intersect_clip_rect_hides_the_rest_of_the_picture() {
     file[56..58].copy_from_slice(&1u16.to_le_bytes());
     file.extend(body);
     file.extend(eof);
-    let img = crate::metafile::rasterize(&file, 100).expect("raster");
+    let img = crate::metafile::rasterize(&file, 100, None).expect("raster");
     let opaque = |x: u32, y: u32| img.get_pixel(x, y)[3] > 200;
     assert!(opaque(20, 25), "the clipped half is drawn");
     assert!(!opaque(80, 25), "past the clip the picture stays clear, pixel {:?}", img.get_pixel(80, 25));
@@ -4205,7 +4231,7 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     let mut recs = vec![(0x020B, i16s(&[0, 0])), (0x020C, i16s(&[400, 800]))];
     recs.extend(sub(0, 0x0000_00FF));
     recs.extend(sub(-400, 0x00FF_0000));
-    let img = crate::metafile::rasterize(&wmf_bare(&recs), 200).expect("raster");
+    let img = crate::metafile::rasterize(&wmf_bare(&recs), 200, None).expect("raster");
     assert_eq!(img.dimensions(), (200, 100));
     let red = |p: &image::Rgba<u8>| p[0] > 200 && p[1] < 60 && p[2] < 60 && p[3] > 200;
     let blue = |p: &image::Rgba<u8>| p[2] > 200 && p[0] < 60 && p[1] < 60 && p[3] > 200;

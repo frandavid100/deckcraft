@@ -6,6 +6,7 @@ mod salvage;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use deckcraft_model::Presentation;
 use deckcraft_model::style::PictureAdjust;
 use vello_cpu::Pixmap;
 
@@ -109,6 +110,19 @@ fn adjust_key(a: &PictureAdjust) -> u64 {
     hs.finish()
 }
 
+/// Tells apart the fonts that presentations carry.
+fn fonts_key(p: &Presentation) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hs = std::hash::DefaultHasher::new();
+    for font in &p.embedded_fonts {
+        font.typeface.hash(&mut hs);
+        for part in font.faces() {
+            part.and_then(|id| p.media(id)).map(|m| (Arc::as_ptr(&m.data) as usize, m.data.len())).hash(&mut hs);
+        }
+    }
+    hs.finish()
+}
+
 /// The duotone's dark and light colours. The painter resolves them to plain RGB first (see
 /// `paint::resolved`); a colour that is still a scheme reference falls back to black and white.
 fn duotone_rgb(a: &PictureAdjust) -> Option<(deckcraft_color::Rgba, deckcraft_color::Rgba)> {
@@ -124,16 +138,16 @@ fn duotone_rgb(a: &PictureAdjust) -> Option<(deckcraft_color::Rgba, deckcraft_co
 /// Decode encoded bytes (PNG, JPEG, GIF, WebP, BMP, TIFF; WMF and EMF drawn at
 /// [`crate::metafile::DEFAULT_SIDE`]) to straight RGBA.
 pub fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
-    decode_at(bytes, crate::metafile::DEFAULT_SIDE)
+    decode_at(bytes, crate::metafile::DEFAULT_SIDE, None)
 }
 
-/// [`decode`], with a metafile drawn with its longer side `side` px.
-fn decode_at(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
+/// [`decode`], with a metafile drawn with its longer side `side` px and the fonts of `carrier`.
+fn decode_at(bytes: &[u8], side: u32, carrier: Option<&Presentation>) -> Option<image::RgbaImage> {
     if bytes.len() > 512 << 20 {
         return None;
     }
     if crate::metafile::is_metafile(bytes) {
-        return crate::metafile::rasterize(bytes, side);
+        return crate::metafile::rasterize(bytes, side, carrier);
     }
     decode_raster(bytes, MAX_RGBA)
 }
@@ -375,24 +389,27 @@ fn png_crc(data: &[u8]) -> u32 {
     !c
 }
 
-/// A premultiplied pixmap of the picture, downsampled so its longer side is near `want` px.
-pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option<Arc<Pixmap>> {
-    decode_cached(bytes, want, adj).map(|(pm, _)| pm)
+/// A premultiplied pixmap of the picture, downsampled so its longer side is near `want` px. The
+/// text of a metafile is drawn with the fonts that `carrier`, its presentation, carries too.
+pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust, carrier: &Presentation) -> Option<Arc<Pixmap>> {
+    // Only a metafile in a presentation with fonts of its own looks different in another one.
+    let carrier = Some(carrier).filter(|p| !p.embedded_fonts.is_empty() && crate::metafile::is_metafile(bytes));
+    decode_cached(bytes, want, adj, carrier).map(|(pm, _)| pm)
 }
 
 /// A picture marker contributes no painted extent if every pixel is transparent.
 pub(crate) fn decode_visible_marker(bytes: &Arc<Vec<u8>>, want: f64) -> Option<Arc<Pixmap>> {
-    decode_cached(bytes, want, &PictureAdjust::default()).and_then(|(pm, visible)| visible.then_some(pm))
+    decode_cached(bytes, want, &PictureAdjust::default(), None).and_then(|(pm, visible)| visible.then_some(pm))
 }
 
-fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option<(Arc<Pixmap>, bool)> {
+fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust, carrier: Option<&Presentation>) -> Option<(Arc<Pixmap>, bool)> {
     let addr = Arc::as_ptr(bytes) as usize;
     if with(|c| c.is_bad(addr, bytes)) {
         return None;
     }
     // Power-of-two size buckets so zooming doesn't re-decode every frame.
     let bucket = (want.max(16.0).log2().ceil() as u32).min(15);
-    let key = (addr, bucket, adjust_key(adj));
+    let key = (addr, bucket, adjust_key(adj) ^ carrier.map_or(0, fonts_key));
     if let Some(decoded) = with(|c| {
         c.clock += 1;
         let clock = c.clock;
@@ -404,7 +421,7 @@ fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option
         return Some(decoded);
     }
     let target = 1u32 << bucket;
-    let Some(mut img) = decode_at(bytes, target) else {
+    let Some(mut img) = decode_at(bytes, target, carrier) else {
         with(|c| c.mark_bad(addr, bytes));
         return None;
     };
@@ -696,9 +713,12 @@ mod tests {
         let (a, b, c, d) = (addr(&kept), addr(&gone), addr(&moving), addr(&broken));
         let other = gone.clone();
         for want in [16.0, 64.0] {
-            assert!(decode_for(&kept, want, &adj).is_some() && decode_for(&gone, want, &adj).is_some());
+            assert!(
+                decode_for(&kept, want, &adj, &Presentation::default()).is_some()
+                    && decode_for(&gone, want, &adj, &Presentation::default()).is_some()
+            );
         }
-        assert!(anim(&moving, &adj).is_some() && decode_for(&broken, 16.0, &adj).is_none());
+        assert!(anim(&moving, &adj).is_some() && decode_for(&broken, 16.0, &adj, &Presentation::default()).is_none());
         let has = |addr: usize| {
             with(|c| {
                 let sized = c.map.iter().filter(|(k, _)| k.0 == addr).count();
@@ -759,11 +779,11 @@ mod tests {
     #[test]
     fn invalid_pictures_fail_and_valid_ones_still_decode_and_cache() {
         let bad = Arc::new(b"not a picture at all".to_vec());
-        assert!(decode_for(&bad, 64.0, &PictureAdjust::default()).is_none());
-        assert!(decode_for(&bad, 64.0, &PictureAdjust::default()).is_none());
+        assert!(decode_for(&bad, 64.0, &PictureAdjust::default(), &Presentation::default()).is_none());
+        assert!(decode_for(&bad, 64.0, &PictureAdjust::default(), &Presentation::default()).is_none());
         let good = Arc::new(grey_png(20, 10));
-        let a = decode_for(&good, 64.0, &PictureAdjust::default()).expect("decodes");
-        let b = decode_for(&good, 64.0, &PictureAdjust::default()).expect("cached");
+        let a = decode_for(&good, 64.0, &PictureAdjust::default(), &Presentation::default()).expect("decodes");
+        let b = decode_for(&good, 64.0, &PictureAdjust::default(), &Presentation::default()).expect("cached");
         assert!(Arc::ptr_eq(&a, &b));
         assert_eq!((a.width(), a.height()), (20, 10));
     }
