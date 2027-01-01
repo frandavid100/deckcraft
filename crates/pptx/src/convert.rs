@@ -2432,6 +2432,7 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
                 bold: f.bold.map(media_id_from),
                 italic: f.italic.map(media_id_from),
                 bold_italic: f.bold_italic.map(media_id_from),
+                ..Default::default()
             })
             .collect(),
         table_styles: p.table_styles.into_iter().map(table_style_def_from).collect(),

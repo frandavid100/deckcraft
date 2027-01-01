@@ -37,6 +37,7 @@ use deckcraft_model::{Fill, Shape};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod breaking;
+mod fonts;
 mod layout;
 mod run;
 mod shape;
@@ -46,6 +47,7 @@ mod symbol;
 #[cfg(test)]
 use breaking::{LINE_PITCH, break_opportunities, measure_str};
 pub use craft::text::lists::autonum;
+pub use fonts::known_face;
 #[cfg(test)]
 pub(crate) use layout::LAYOUT_PASSES;
 pub use layout::layout;

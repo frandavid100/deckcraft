@@ -1,4 +1,5 @@
 use super::autonum;
+use super::fonts::known_face;
 use super::run::{RunEffects, TextShadow};
 use super::style::{Cell, Opts, ParaShaped, Style, face_chain, make_style};
 use super::symbol::{covers_symbol, is_symbol_font, map_symbol_bullet, symbol_code, symbol_fallback_char, symbol_font_char, symbol_map_char};
@@ -198,7 +199,7 @@ fn shape_cells(
         // glyphs to real Unicode, so the PUA code is remapped to that character when shaping.
         let code = cluster.first().and_then(|c| symbol_code(*c, &st.own_symbols, st.sym.as_deref()));
         let sym_face =
-            code.filter(|(_, f)| db.has_family(f)).map(|(c, f)| (c, db.face(f, st.style_name))).filter(|(c, f)| covers_symbol(f, *c)).map(|(_, f)| f);
+            code.and_then(|(c, f)| Some((c, known_face(ctx.pres, f, st.style_name)?))).filter(|(c, f)| covers_symbol(f, *c)).map(|(_, f)| f);
         // Without that font, the code draws as the Unicode look-alike (not a missing-glyph box).
         let mapped: Vec<char>;
         let cluster = match code.and_then(|(c, f)| symbol_fallback_char(c, Some(f))).filter(|_| sym_face.is_none()) {
