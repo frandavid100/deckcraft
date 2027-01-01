@@ -172,6 +172,18 @@ pub const MISSING_FONT_FAMILY: &str = "Calibri";
 enum FontBytes {
     Static(&'static [u8]),
     Owned(Arc<[u8]>),
+    /// A part of a presentation's own bytes, shared with it.
+    Part(Arc<Vec<u8>>, std::ops::Range<usize>),
+}
+
+impl FontBytes {
+    fn get(&self) -> &[u8] {
+        match self {
+            FontBytes::Static(b) => b,
+            FontBytes::Owned(v) => v,
+            FontBytes::Part(v, part) => v.get(part.clone()).unwrap_or_default(),
+        }
+    }
 }
 
 /// One loaded font face.
@@ -284,11 +296,23 @@ impl std::fmt::Debug for FontFace {
 }
 
 impl FontFace {
-    pub fn data(&self) -> &[u8] {
-        match &self.bytes {
-            FontBytes::Static(b) => b,
-            FontBytes::Owned(v) => v,
+    /// The face in an embedded-font part ([`crate::embedded_sfnt`]). It isn't added to the
+    /// database: it is its presentation's alone, whose bytes it shares, and goes with it. None
+    /// when the part has no font that can be read, or the font may not be embedded.
+    pub fn embedded(part: &Arc<Vec<u8>>) -> Option<Arc<FontFace>> {
+        let range = crate::embedded_range(part)?;
+        let sfnt = part.get(range.clone())?;
+        let (index, family, style, coords) = enumerate_faces(sfnt).into_iter().next()?;
+        let font = skrifa::FontRef::from_index(sfnt, index).ok()?;
+        if !may_be_embedded(&font) {
+            return None;
         }
+        let bytes = FontBytes::Part(part.clone(), range);
+        make_face(bytes, index, family, style, coords).map(Arc::new)
+    }
+
+    pub fn data(&self) -> &[u8] {
+        self.bytes.get()
     }
     pub fn skrifa(&self) -> Option<skrifa::FontRef<'_>> {
         skrifa::FontRef::from_index(self.data(), self.index).ok()
@@ -785,11 +809,19 @@ fn line_split(f: &skrifa::FontRef, ascent: f64, descent: f64, upem: f64) -> f64 
     if total > upem * 1.5 { 0.81 } else { (a / total).clamp(0.5, 1.0) }
 }
 
+/// Whether the font's licence lets a document carry it to be read (OS/2 `fsType`): not when it is
+/// restricted, nor when only its bitmaps may go. The least restrictive permission given counts.
+fn may_be_embedded(f: &skrifa::FontRef) -> bool {
+    use skrifa::raw::TableProvider;
+    const RESTRICTED: u16 = 0x2;
+    const USAGE: u16 = 0xE;
+    const BITMAPS_ONLY: u16 = 0x200;
+    let permissions = f.os2().map_or(0, |os2| os2.fs_type());
+    permissions & USAGE != RESTRICTED && permissions & BITMAPS_ONLY == 0
+}
+
 fn make_face(bytes: FontBytes, index: u32, family: String, style: String, coords: Vec<([u8; 4], f32)>) -> Option<FontFace> {
-    let data: &[u8] = match &bytes {
-        FontBytes::Static(b) => b,
-        FontBytes::Owned(v) => v,
-    };
+    let data = bytes.get();
     let f = skrifa::FontRef::from_index(data, index).ok()?;
     let settings: Vec<(skrifa::Tag, f32)> = coords.iter().map(|(t, v)| (skrifa::Tag::new(t), *v)).collect();
     let location = if coords.is_empty() { Location::default() } else { f.axes().location(settings.iter().copied()) };
