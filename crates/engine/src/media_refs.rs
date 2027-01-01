@@ -203,6 +203,9 @@ macro_rules! walkers {
                         f(p);
                     }
                 }
+                for (_, _, id) in &$($m)? d.data {
+                    f(id);
+                }
             }
         }
 

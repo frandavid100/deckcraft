@@ -1770,6 +1770,7 @@ fn diagram_to(d: &deckcraft_model::Diagram) -> cd_dgm::Diagram {
         layout_xml: d.layout_xml.clone(),
         style_xml: d.style_xml.clone(),
         colors_xml: d.colors_xml.clone(),
+        data: d.data.iter().map(|(r, t, m)| (r.clone(), t.clone(), media_id_to(*m))).collect(),
     }
 }
 
@@ -1794,6 +1795,7 @@ fn diagram_from(d: cd_dgm::Diagram) -> deckcraft_model::Diagram {
         layout_xml: d.layout_xml,
         style_xml: d.style_xml,
         colors_xml: d.colors_xml,
+        data: d.data.into_iter().map(|(r, t, m)| (r, t, media_id_from(m))).collect(),
     }
 }
 
