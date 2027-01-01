@@ -133,6 +133,10 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
     for (s, id) in &slides {
         cx.slide_ids.entry(s.slide_id).or_insert(*id);
     }
+    cx.p.custom_shows = crate::show::custom_shows(&d.document, &cx.slide_ids);
+    if let Some(show) = crate::show::settings(&d.document) {
+        cx.p.show = show;
+    }
 
     // Main masters first, then title masters as layouts of theirs.
     let mut masters: HashMap<u32, MasterInfo<'a>> = HashMap::new();
