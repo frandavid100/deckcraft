@@ -51,8 +51,11 @@ pub fn layout(ctx: &Ctx, shape: &Shape, body: &TextBody, opts: &Opts) -> TextLay
         let (mut lo, mut hi) = (0.1_f64, scale0);
         let mut best = Some(smallest);
         for _ in 0..12 {
-            let mid = (lo + hi) / 2.0;
+            // Only sizes a file can hold, in thousandths of a percent: a size rounded up on saving
+            // would no longer fit, and the text would break its lines elsewhere on reopening.
+            let mid = ((lo + hi) / 2.0 * 100_000.0).floor() / 100_000.0;
             let red: f64 = ((1.0 - mid) * 0.8_f64).min(0.2).max(reduce0);
+            let red = (red * 100_000.0).round() / 100_000.0;
             let t = layout_scaled(ctx, shape, body, &bp, opts, mid, red);
             if t.overflow {
                 hi = mid;

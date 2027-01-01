@@ -414,6 +414,27 @@ fn editing_shrink_text_stores_the_layout_scale() {
     assert!(font_scale.is_some_and(|v| v < 1.0), "redo brings the stored fit back: {font_scale:?}");
 }
 
+/// The fitted size is one the file can hold: reopening draws the text at that same size, not at a
+/// rounded one that may break its lines elsewhere.
+#[test]
+fn shrunk_text_keeps_its_size_when_reopened() {
+    let sizes = |s: &mut Session| {
+        let doc = s.doc().unwrap().doc.clone();
+        doc.slides[0].shapes.iter().filter_map(|sh| sh.text.as_ref()?.body.autofit).collect::<Vec<_>>()
+    };
+    let mut s = session();
+    for lines in 8..14 {
+        let r = s.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 200.0, 60.0]})).unwrap();
+        s.execute("format.autofit", &json!({"mode": "shrink"})).unwrap();
+        let text = (0..lines).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+        s.execute("text.set", &json!({"id": r["id"], "text": text})).unwrap();
+    }
+    let before = sizes(&mut s);
+    let data = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap()["data"].clone();
+    s.execute("file.openBytes", &json!({"name": "shrunk.pptx", "data": data})).unwrap();
+    assert_eq!(sizes(&mut s), before);
+}
+
 /// A text box whose file sets no autofit keeps its size when typed in, and the save adds no
 /// setting; one with "resize shape to fit text", which a new text box has, still fits (#3349).
 #[test]
