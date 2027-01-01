@@ -222,8 +222,8 @@ fn sbix_picture(file: &mut File, font: &skrifa::FontRef<'_>, (at, size): (u64, f
                 let id = GlyphId::new(gid);
                 let side = f64::from(metrics.left_side_bearing(id).unwrap_or_default());
                 let bottom = f64::from(metrics.bounds(id).unwrap_or_default().y_min);
-                // CoreText sets Apple's own font this much higher.
-                let bottom = if apple && bottom == 0.0 { 100.0 } else { bottom };
+                // CoreText sets Apple's own font this much lower.
+                let bottom = if apple && bottom == 0.0 { -100.0 } else { bottom };
                 let signed = |i: usize| be16(&data, i).map(|v| f64::from(v.cast_signed()));
                 return Some(GlyphPicture {
                     left: side / em + signed(0)? / size,
