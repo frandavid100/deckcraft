@@ -70,6 +70,7 @@ pub mod prop {
     pub const HSP_MASTER: u16 = 0x0301;
     pub const NAME: u16 = 0x0380;
     pub const DESCRIPTION: u16 = 0x0381;
+    pub const TABLE_BOOLS: u16 = 0x039F;
     pub const GROUP_BOOLS: u16 = 0x03BF;
     /// The properties whose value is an array: a freeform's points, segments, connection sites
     /// and their angles, adjust handles, guides and text boxes, a gradient's colours, a line's dashes.
