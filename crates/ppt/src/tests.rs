@@ -1580,3 +1580,99 @@ fn embedded_objects_are_kept() {
         assert_eq!(of(&with(storage, more)), None);
     }
 }
+
+/// A shape's effect as PowerPoint 97 keeps it: when it plays, by what parts and what it does.
+fn old_effect(order: i16, automatic: bool, [build, effect, direction, after]: [u8; 4]) -> Vec<u8> {
+    let mut b = vec![0u8; 28];
+    b[..4].copy_from_slice(&[0x10, 0x20, 0x30, 0xFE]);
+    b[4] = if automatic { 4 } else { 0 };
+    b[12] = if automatic { 250 } else { 0 };
+    b[16..18].copy_from_slice(&order.to_le_bytes());
+    b[20..24].copy_from_slice(&[build, effect, direction, after]);
+    container(rt::ANIMATION_INFO, 0, &[atom(rt::ANIMATION_INFO_ATOM, 0, &b)])
+}
+
+fn with_effect(spid: u32, effect: &[u8], text: &[Vec<u8>]) -> Vec<u8> {
+    let mut all = vec![fsp(1, spid, 0xA00), anchor(100, 100, 2000, 400), container(rt::CLIENT_DATA, 0, &[effect.to_vec()])];
+    all.extend_from_slice(text);
+    container(rt::SP_CONTAINER, 0, &all)
+}
+
+#[test]
+fn effects_of_powerpoint_97_become_a_tree_in_their_order() {
+    let lines = text_box(4, "One\rTwo", &[]);
+    let shapes = [
+        // Second, by itself when the first is done, and it takes another colour afterwards.
+        with_effect(2049, &old_effect(2, true, [1, 10, 0, 1]), &[]),
+        // First: its text flies in paragraph by paragraph.
+        with_effect(2050, &old_effect(1, false, [2, 12, 0, 0]), &[lines]),
+        // The effect it had was taken away.
+        with_effect(2051, &old_effect(3, false, [0, 12, 0, 0]), &[]),
+    ];
+    let slide = slide_of(&shapes, &[]);
+    let timing = slide.timing.as_ref().unwrap();
+    let at = |what: &str| timing.xml.find(what).unwrap_or_else(|| panic!("no {what} in {}", timing.xml));
+    let (one, two, wipe, dim) = (at(r#"<p:pRg st="0" end="0"/>"#), at(r#"<p:pRg st="1" end="1"/>"#), at("wipe("), at("animClr"));
+    assert!(one < two && two < wipe && wipe < dim);
+    assert_eq!(timing.xml.matches("clickEffect").count(), 2);
+    assert_eq!(timing.xml.matches("afterEffect\"").count(), 1);
+    assert!(timing.xml.contains(r#"<a:srgbClr val="102030"/>"#) && !timing.xml.contains(r#"spid="2051""#));
+    let id = |spid| timing.shapes.iter().find(|s| s.0 == spid).map(|s| s.1);
+    assert_eq!(id(2049), Some(slide.shapes[0].id));
+}
+
+/// A time node: a group (0), a sequence (1) or a behaviour (3), with what it holds.
+fn node(what: u32, inside: &[Vec<u8>]) -> Vec<u8> {
+    node_of(0xF144, what, inside)
+}
+
+fn node_of(kind: u16, what: u32, inside: &[Vec<u8>]) -> Vec<u8> {
+    let atom = atom(0xF127, 0, &le32(&[0, 0, what, 0, 0, 0, 500, 0x18]));
+    container(kind, 1, &[vec![atom], inside.to_vec()].concat())
+}
+
+/// A behaviour that shows the characters `from` to `to` of a shape's text, or all of the shape.
+fn shows(spid: u32, part: Option<(u32, u32)>) -> Vec<u8> {
+    let (how, (from, to)) = (if part.is_some() { 2 } else { 0 }, part.unwrap_or_default());
+    let text = |instance: u16, s: &str| atom(0xF142, instance, &[vec![3], utf16(s), vec![0, 0]].concat());
+    let common = [
+        atom(0xF133, 0, &le32(&[4, 0, 0, 0])),
+        container(0xF13E, 1, &[text(0, "style.visibility")]),
+        container(0xF13C, 0, &[atom(0x2AFB, 0, &le32(&[how, 1, spid, from, to]))]),
+    ];
+    container(0xF131, 0, &[atom(0xF13A, 0, &le32(&[1, 1])), text(1, "visible"), container(0xF12A, 0, &common)])
+}
+
+#[test]
+fn the_time_nodes_of_a_slide_are_kept() {
+    let number = |id: u16, v: u32| atom(0xF142, id, &[&[1u8][..], &v.to_le_bytes()].concat());
+    let effect = |inside: &[Vec<u8>]| {
+        let class = container(0xF13D, 0, &[number(9, 1), number(11, 1), number(20, 1)]);
+        node(0, &[vec![class], inside.to_vec()].concat())
+    };
+    // When node 3, the first effect, ends: the subordinate node takes no number of its own.
+    let when = container(0xF125, 1, &[atom(0xF128, 0, &le32(&[2, 4, 3, 0]))]);
+    let hides = node_of(0xF145, 3, &[when.clone(), shows(2049, None)]);
+    let tree = node(
+        0,
+        &[node(
+            1,
+            &[effect(&[node(3, &[shows(2049, Some((4, 7)))]), hides]), effect(&[when, node(3, &[shows(2049, None)])]), {
+                // What it acts on was deleted.
+                effect(&[node(3, &[shows(4000, None)])])
+            }],
+        )],
+    );
+    let tag = container(rt::PROG_BINARY_TAG, 0, &[atom(rt::CSTRING, 0, &utf16("___PPT10\0")), atom(rt::BINARY_TAG_DATA, 0, &tree)]);
+    let shape = with_effect(2049, &old_effect(1, false, [1, 12, 0, 0]), &[text_box(4, "One\rTwo", &[])]);
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[shape]), container(rt::PROG_TAGS, 0, &[tag])]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], &[]));
+    let xml = &p.slides[0].timing.as_ref().unwrap().xml;
+
+    assert_eq!(xml.matches("presetID").count(), 2, "{xml}");
+    assert!(xml.contains(r#"<p:spTgt spid="2049"><p:txEl><p:pRg st="1" end="1"/></p:txEl></p:spTgt>"#), "{xml}");
+    assert!(xml.contains(r#"<p:cTn id="3" presetID"#) && xml.contains(r#"<p:cTn id="5" presetID"#), "{xml}");
+    assert_eq!(xml.matches(r#"evt="end" delay="0"><p:tn val="3"/>"#).count(), 2, "{xml}");
+    // The effect that the shape has for PowerPoint 97 doesn't play as well.
+    assert!(!xml.contains("ppt_x"), "{xml}");
+}

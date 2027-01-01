@@ -234,6 +234,8 @@ pub struct RawShape<'a> {
     pub text: Option<Rec<'a>>,
     /// The object of another program it shows, as the document lists them.
     pub object: Option<u32>,
+    /// How it comes in, as PowerPoint 97 and 2000 keep it.
+    pub effect: Option<crate::effects::Effect>,
     /// What clicking the shape, or pointing at it, does.
     pub interactions: Vec<crate::doc::Interaction>,
     /// The PowerPoint 2000 formatting of the text in its own text box.
@@ -325,6 +327,7 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
         placeholder: None,
         text: None,
         object: None,
+        effect: None,
         interactions: vec![],
         numbering: vec![],
     };
@@ -377,6 +380,7 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
                     s.placeholder = Some(Placeholder { position: p.u32(0).unwrap_or(0), kind: p.u8(4).unwrap_or(0) });
                 }
                 s.object = r.child(rt::EX_OBJ_REF_ATOM).and_then(|o| o.u32(0));
+                s.effect = r.child(rt::ANIMATION_INFO).and_then(|a| crate::effects::Effect::read(&a.child(rt::ANIMATION_INFO_ATOM)?));
                 s.interactions.extend(r.children_of(rt::INTERACTIVE_INFO).filter_map(|i| crate::doc::interaction(&i)));
             }
             rt::CLIENT_TEXTBOX => s.text = Some(r),

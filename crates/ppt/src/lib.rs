@@ -14,6 +14,7 @@ mod cfb;
 mod convert;
 mod doc;
 mod draw;
+mod effects;
 mod geom;
 mod meta;
 mod ole;
@@ -21,6 +22,7 @@ mod record;
 mod show;
 mod table;
 mod text;
+mod timing;
 
 use deckcraft_model::Presentation;
 

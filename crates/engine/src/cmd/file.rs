@@ -159,6 +159,30 @@ pub fn open_checked(name: &str, bytes: &[u8]) -> Result<(Presentation, Damage)> 
     open_other(name, bytes).map(|(p, slides, warnings)| (p, Damage { slides, warnings, ..Default::default() }))
 }
 
+/// Lists the effects of the timing trees that an old .ppt came with, as a .pptx's are.
+fn list_effects(p: &mut Presentation) {
+    for m in &mut p.masters {
+        if m.timing.is_none() && m.layouts.iter().all(|l| l.timing.is_none()) {
+            continue;
+        }
+        let m = Arc::make_mut(m);
+        if let Some(t) = &m.timing {
+            m.animations = deckcraft_pptx::animations(t, &m.shapes);
+        }
+        for l in &mut m.layouts {
+            if let Some(t) = &l.timing {
+                l.animations = deckcraft_pptx::animations(t, &l.shapes);
+            }
+        }
+    }
+    for s in &mut p.slides {
+        if let Some(t) = &s.timing {
+            let animations = deckcraft_pptx::animations(t, &s.shapes);
+            Arc::make_mut(s).animations = animations;
+        }
+    }
+}
+
 fn open_other(name: &str, bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>)> {
     if deckcraft_pptx::sniff(bytes) {
         let (mut p, lost_slides, warnings) = deckcraft_pptx::import_report(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
@@ -176,6 +200,7 @@ fn open_other(name: &str, bytes: &[u8]) -> Result<(Presentation, Vec<String>, Ve
             }
             other => EngineError::Other(format!("{name}: {other}")),
         })?;
+        list_effects(&mut p);
         deckcraft_format::repair(&mut p);
         return Ok((p, lost, vec![]));
     }
