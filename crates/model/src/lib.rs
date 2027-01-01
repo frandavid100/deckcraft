@@ -22,7 +22,8 @@ pub mod theme;
 mod trendline;
 pub mod words;
 
-use std::sync::Arc;
+use std::any::Any;
+use std::sync::{Arc, OnceLock};
 
 pub use deckcraft_color::{ColorScheme, ColorTransform, Rgba, SchemeSlot};
 pub use deckcraft_geom::{Rect, Size, Xfrm};
@@ -1043,6 +1044,33 @@ pub struct EmbeddedFont {
     pub bold: Option<MediaId>,
     pub italic: Option<MediaId>,
     pub bold_italic: Option<MediaId>,
+    /// The faces once read, for whoever draws with them.
+    #[serde(skip)]
+    pub read: Kept,
+}
+
+/// Something worked out from a part of the presentation, kept as long as that part: its clones
+/// share it. It is not content, so it makes no difference when they are compared.
+#[derive(Clone, Default)]
+pub struct Kept(Arc<OnceLock<Arc<dyn Any + Send + Sync>>>);
+
+impl Kept {
+    /// The value kept, worked out the first time. None when it was kept as another type.
+    pub fn get<T: Any + Send + Sync>(&self, make: impl FnOnce() -> T) -> Option<Arc<T>> {
+        self.0.get_or_init(|| Arc::new(make())).clone().downcast().ok()
+    }
+}
+
+impl PartialEq for Kept {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Kept")
+    }
 }
 
 impl EmbeddedFont {

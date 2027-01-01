@@ -464,3 +464,22 @@ fn disabling_system_fallback_gates_automatic_family_loads() {
     db.set_system_fallback(false);
     assert!(!db.system_fallback_enabled());
 }
+
+#[test]
+fn a_damaged_embedded_font_does_no_harm() {
+    let font = include_bytes!("../../render/tests/fixtures/colr-squares.ttf");
+    let draw = |bytes: Vec<u8>| {
+        let Some(face) = FontFace::embedded(&std::sync::Arc::new(bytes)) else { return };
+        let glyph = face.glyph_for('A');
+        let _ = (FontDb::global().outline(&face, glyph), face.advance(glyph), face.is_color(), face.covers('A'));
+        let _ = shape_range(&face, "A", 0..1, &ShapeParams::default(), |c| c);
+    };
+    for at in 0..font.len() {
+        if at % 7 == 0 {
+            draw(font[..at].to_vec());
+        }
+        let mut changed = font.to_vec();
+        changed[at] ^= 0xFF;
+        draw(changed);
+    }
+}

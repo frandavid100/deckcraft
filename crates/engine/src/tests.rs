@@ -3426,24 +3426,56 @@ fn a_macos_hidden_system_font_is_not_reported_missing() {
     assert!(s.doc().unwrap().missing_fonts.is_empty());
 }
 
-#[test]
-fn an_embedded_face_is_used_when_the_machine_lacks_it() {
+/// A presentation with text in a font that it carries, when there is one.
+fn deck_with_font(font: Option<Vec<u8>>) -> String {
     let mut p = deckcraft_model::Presentation::default();
     let slide = std::sync::Arc::make_mut(&mut p.slides[0]);
     let mut body = deckcraft_model::text::TextBody::from_text("Hello");
     body.paragraphs[0].runs[0].props.font = Some("DeckCraft Colr Squares".into());
     slide.shapes[0].text = Some(body);
-    let id = p
-        .add_media("font1.fntdata", "application/x-fontdata", include_bytes!("../../render/tests/fixtures/colr-squares.ttf").to_vec())
-        .expect("media");
-    p.embedded_fonts.push(deckcraft_model::EmbeddedFont { typeface: "DeckCraft Colr Squares".into(), regular: Some(id), ..Default::default() });
-    let data = crate::cmd::base64_encode(&crate::cmd::file::save_bytes(&p, "pptx").unwrap());
+    if let Some(font) = font {
+        let id = p.add_media("font1.fntdata", "application/x-fontdata", font);
+        p.embedded_fonts.push(deckcraft_model::EmbeddedFont { typeface: "DeckCraft Colr Squares".into(), regular: id, ..Default::default() });
+    }
+    crate::cmd::base64_encode(&crate::cmd::file::save_bytes(&p, "pptx").unwrap())
+}
+
+#[test]
+fn an_embedded_font_is_its_presentations_alone() {
+    let font = include_bytes!("../../render/tests/fixtures/colr-squares.ttf").to_vec();
     let mut s = Session::with_new();
-    let r = s.execute("file.openBytes", &json!({"name": "fonts.pptx", "data": data})).unwrap();
-    assert_eq!(r["missingFonts"], json!([]));
-    let font = s.doc().unwrap().doc.embedded_fonts.first().unwrap();
-    assert_eq!(font.typeface, "DeckCraft Colr Squares");
-    assert!(font.regular.is_some());
+    let mut missing = |font| {
+        let r = s.execute("file.openBytes", &json!({"name": "fonts.pptx", "data": deck_with_font(font)})).unwrap();
+        r["missingFonts"].as_array().unwrap().len()
+    };
+    assert_eq!(missing(None), 1);
+    assert_eq!(missing(Some(font)), 0);
+    assert_eq!(missing(None), 1);
+    s.set_active(s.docs.len() - 2);
+    let doc = &s.doc().unwrap().doc;
+    let embedded = &doc.embedded_fonts[0];
+    let part = std::sync::Arc::downgrade(&doc.media(embedded.regular.unwrap()).unwrap().data);
+    let face = deckcraft_text::known_face(doc, &embedded.typeface, "Bold").unwrap();
+    assert_eq!(face.family, "DeckCraft Colr Squares");
+    drop(face);
+    s.execute("file.close", &json!({})).unwrap();
+    assert!(part.upgrade().is_none(), "the font goes with its presentation");
+}
+
+#[test]
+fn a_font_that_may_not_be_embedded_is_kept_but_not_drawn_with() {
+    let mut font = include_bytes!("../../render/tests/fixtures/colr-squares.ttf").to_vec();
+    let at = (12..).step_by(16).find(|&i| &font[i..i + 4] == b"OS/2").unwrap();
+    let os2 = u32::from_be_bytes(font[at + 8..at + 12].try_into().unwrap()) as usize;
+    // fsType: restricted.
+    font[os2 + 8..os2 + 10].copy_from_slice(&2u16.to_be_bytes());
+    let mut s = Session::with_new();
+    let r = s.execute("file.openBytes", &json!({"name": "fonts.pptx", "data": deck_with_font(Some(font.clone()))})).unwrap();
+    assert_eq!(r["missingFonts"], json!(["DeckCraft Colr Squares"]));
+    let saved = crate::cmd::file::save_bytes(&s.doc().unwrap().doc, "pptx").unwrap();
+    let again = deckcraft_pptx::import(&saved).unwrap();
+    let id = again.embedded_fonts[0].regular.unwrap();
+    assert!(*again.media(id).unwrap().data == font);
 }
 
 #[test]

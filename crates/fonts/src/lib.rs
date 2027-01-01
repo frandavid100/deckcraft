@@ -47,7 +47,12 @@ pub fn japanese_fonts() -> impl Iterator<Item = &'static CraftFont> {
 /// at byte 34, from the W3C Embedded OpenType submission). A MicroType Express subset is neither,
 /// so this returns none; the original part stays in the file for the round trip.
 pub fn embedded_sfnt(part: &[u8]) -> Option<&[u8]> {
-    eot_payload(part).or_else(|| sfnt_or_collection(part).then_some(part))
+    part.get(embedded_range(part)?)
+}
+
+/// Where [`embedded_sfnt`] is in the part.
+pub(crate) fn embedded_range(part: &[u8]) -> Option<std::ops::Range<usize>> {
+    eot_payload(part).or_else(|| sfnt_or_collection(part).then_some(0..part.len()))
 }
 
 fn sfnt_or_collection(b: &[u8]) -> bool {
@@ -60,7 +65,7 @@ fn sfnt_or_collection(b: &[u8]) -> bool {
 }
 
 /// Font data at the end of an Embedded OpenType blob, when the header is one.
-fn eot_payload(b: &[u8]) -> Option<&[u8]> {
+fn eot_payload(b: &[u8]) -> Option<std::ops::Range<usize>> {
     if b.len() < 82 || u16::from_le_bytes([b[34], b[35]]) != 0x504C {
         return None;
     }
@@ -73,8 +78,8 @@ fn eot_payload(b: &[u8]) -> Option<&[u8]> {
     if font_size < 12 || eot_size < font_size.saturating_add(82) || eot_size > b.len() {
         return None;
     }
-    let font = b.get(eot_size - font_size..eot_size)?;
-    sfnt_or_collection(font).then_some(font)
+    let font = eot_size - font_size..eot_size;
+    sfnt_or_collection(b.get(font.clone())?).then_some(font)
 }
 
 /// Japanese faces in document-fallback order: Mincho (serif) families first, matching the
