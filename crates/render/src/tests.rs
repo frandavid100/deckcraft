@@ -2257,6 +2257,70 @@ fn broken_metafiles_draw_nothing_and_never_panic() {
     }
 }
 
+/// A version 1 PICT, 64 × 32 points, after the 512 bytes of a file: a 1-bit bitmap over its left
+/// half, black, and the byte 0xE5 in Symbol over its right half.
+fn half_black_pict() -> Vec<u8> {
+    let mut f = vec![0u8; 512 + 2];
+    let words = |f: &mut Vec<u8>, v: &[i16]| v.iter().for_each(|v| f.extend(v.to_be_bytes()));
+    words(&mut f, &[0, 0, 32, 64]);
+    f.extend([0x11, 0x01]);
+    // BitsRect: 4 bytes a row, its bounds, the source, the place and the copy mode.
+    f.push(0x90);
+    words(&mut f, &[4, 0, 0, 32, 32, 0, 0, 32, 32, 0, 0, 32, 32, 0]);
+    f.extend([0xFF; 4 * 32]);
+    // TxFont 23 (Symbol), TxSize 24, LongText: a sum sign and a space.
+    f.extend([0x03, 0, 23, 0x0D, 0, 24, 0x28]);
+    words(&mut f, &[24, 34]);
+    f.extend([2, 0xE5, b' ', 0xFF]);
+    f
+}
+
+#[test]
+fn a_macintosh_picture_draws_its_bitmap_and_its_symbols() {
+    let pict = half_black_pict();
+    // With and without the 512 bytes of a file: a `.ppt` holds it without them.
+    for bytes in [&pict[..], &pict[512..]] {
+        assert!(crate::metafile::is_metafile(bytes));
+        let img = crate::images::decode(bytes).expect("raster");
+        assert!(img.width() == 2 * img.height());
+        let point = img.width() / 64;
+        assert_eq!(img.get_pixel(16 * point, 16 * point).0, [0, 0, 0, 255]);
+        let ink = |from: u32, to: u32| (from * point..to * point).any(|x| (0..img.height()).any(|y| img.get_pixel(x, y).0[3] > 0));
+        assert!(ink(34, 52), "the sum sign");
+        assert!(!ink(54, 64), "a space draws nothing");
+    }
+    // The text is the code of the Symbol font (a sum sign), not the letter of Mac OS Roman.
+    let mut pic = craft_metafile::parse(&pict).expect("pict");
+    pic.items.iter_mut().for_each(crate::metafile::symbol_codes);
+    let text: Vec<_> = pic.items.iter().filter_map(|i| if let craft_metafile::Item::Text(t) = i { Some(t.text.as_str()) } else { None }).collect();
+    assert_eq!(text, ["\u{F0E5} "]);
+}
+
+#[test]
+fn a_photo_that_looks_like_a_macintosh_picture_inside_stays_a_photo() {
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(&half_black_pict()[8..]);
+    assert!(craft_metafile::is_pict(&png));
+    assert!(!crate::metafile::is_metafile(&png));
+}
+
+#[test]
+fn a_damaged_macintosh_picture_never_panics_nor_fills_the_memory() {
+    let pict = half_black_pict();
+    for n in 500..pict.len() {
+        let _ = crate::images::decode(&pict[..n]);
+    }
+    for at in 512..pict.len() {
+        for byte in [0, 0x7F, 0x80, 0xFF] {
+            let mut bytes = pict.clone();
+            bytes[at] = byte;
+            if let Some(img) = crate::images::decode(&bytes) {
+                assert!(img.width().max(img.height()) <= crate::metafile::DEFAULT_SIDE, "byte {at} = {byte:#x}");
+            }
+        }
+    }
+}
+
 #[test]
 fn an_object_deckcraft_doesnt_model_shows_its_preview_picture() {
     // An embedded OLE object (or an unknown graphic) draws its preview stretched over its frame,
