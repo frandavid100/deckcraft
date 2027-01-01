@@ -132,6 +132,7 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         clips: sound::clips(&d.document).into_iter().map(|c| (c.id, c)).collect(),
     };
     cx.add_sounds(&d.document);
+    crate::fonts::add(&mut cx.p, &d.document);
     let environment = d.document.child(rt::ENVIRONMENT);
     if let Some(hf) = doc::headers_footers(&d.document) {
         cx.p.header_footer = deckcraft_model::HeaderFooter {
