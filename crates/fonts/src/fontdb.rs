@@ -1056,9 +1056,10 @@ impl FontDb {
     /// it is loaded.
     fn load_cataloged(&self, family: &str) -> bool {
         // Apple Color Emoji (190 MB) is read a picture at a time ([`Self::load_emoji`]).
-        let huge =
-            |f: &craft::font_catalog::FaceInfo| f.family.eq_ignore_ascii_case(family) && f.file_bytes.is_some_and(|size| size > MAX_EMOJI_FILE);
-        if family.to_ascii_lowercase().contains("emoji") && self.catalog.faces().iter().any(huge) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if family.to_ascii_lowercase().contains("emoji")
+            && self.catalog.faces().iter().any(|f| f.family.eq_ignore_ascii_case(family) && f.file_bytes.is_some_and(|size| size > MAX_EMOJI_FILE))
+        {
             return false;
         }
         let loaded = self.catalog.load_family(family);
