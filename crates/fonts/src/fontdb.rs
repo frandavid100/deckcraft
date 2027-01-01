@@ -1514,7 +1514,7 @@ impl FontDb {
                 return true;
             }
         }
-        let dirs = craft::font_catalog::font_dirs(&self.catalog.env());
+        let dirs = craft::font_catalog::font_dirs(self.catalog.env());
         crate::bitmap::emoji_files(&dirs).iter().any(|file| self.load_pictures(file, c))
     }
 
