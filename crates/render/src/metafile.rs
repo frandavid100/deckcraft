@@ -10,6 +10,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use deckcraft_model::Presentation;
+
 use craft_metafile::{Cap, HAlign, Item, Join, LineStyle, PlacedClip, PlacedItem, Text, Tile, VAlign};
 use deckcraft_fonts::{FontDb, FontFace};
 use kurbo::{Affine, BezPath, Rect, Shape as _};
@@ -41,8 +43,9 @@ fn draws_nothing(bytes: &[u8]) -> bool {
 }
 
 /// Draw the metafile `bytes` into straight RGBA with its longer side `side` px (transparent where
-/// it draws nothing). `None` when it doesn't parse or has no size.
-pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
+/// it draws nothing). Its text is drawn with the fonts of the machine and the ones that `carrier`,
+/// the presentation it is in, carries. `None` when it doesn't parse or has no size.
+pub fn rasterize(bytes: &[u8], side: u32, carrier: Option<&Presentation>) -> Option<image::RgbaImage> {
     let Some(mut pic) = craft_metafile::parse(bytes).ok().filter(|pic| pic.has_size()) else {
         return draws_nothing(bytes).then(|| image::RgbaImage::new(1, 1));
     };
@@ -123,7 +126,7 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
                 if let Some(c) = clip {
                     ctx.push_clip_layer(&c.to_path(0.1));
                 }
-                draw_text(ctx, t, transform);
+                draw_text(ctx, t, transform, carrier);
                 if clip.is_some() {
                     ctx.pop_layer();
                 }
@@ -195,7 +198,7 @@ struct Glyph {
 }
 
 /// Draws a text item; `m` maps its text space to the output.
-fn draw_text(ctx: &mut RenderContext, t: &Text, m: Affine) {
+fn draw_text(ctx: &mut RenderContext, t: &Text, m: Affine, carrier: Option<&Presentation>) {
     let db = FontDb::global();
     let font = &t.font;
     let family = if font.family.trim().is_empty() { "Arial" } else { font.family.trim() };
@@ -206,7 +209,7 @@ fn draw_text(ctx: &mut RenderContext, t: &Text, m: Affine) {
         (false, true) => "Italic",
         (false, false) => "Regular",
     };
-    let face = db.document_face(family, style);
+    let face = carrier.map_or_else(|| db.document_face(family, style), |p| deckcraft_text::face(p, family, style));
     let upem = face.upem.max(1.0);
     let (asc, desc) = win_metrics(&face);
     // LOGFONT height: negative is the em, positive the cell (ascent plus descent).
