@@ -1676,3 +1676,56 @@ fn the_time_nodes_of_a_slide_are_kept() {
     // The effect that the shape has for PowerPoint 97 doesn't play as well.
     assert!(!xml.contains("ppt_x"), "{xml}");
 }
+
+/// The sound `id` of a file.
+fn sound(id: u32, wave: &[u8]) -> Vec<u8> {
+    let name = |instance: u16, s: &str| atom(rt::CSTRING, instance, &utf16(s));
+    container(rt::SOUND, 0, &[name(0, "chime.wav"), name(1, ".WAV"), name(2, &id.to_string()), atom(rt::SOUND_DATA, 0, wave)])
+}
+
+#[test]
+fn sounds_and_clips_are_kept() {
+    let wave = b"RIFF\x04\0\0\0WAVE";
+    let sounds = container(rt::SOUNDS, 0, &[sound(7, wave), sound(8, b"not a sound")]);
+    let about = |id: u32| atom(rt::EX_MEDIA_ATOM, 0, &le32(&[id, 1]));
+    let video = container(rt::EX_VIDEO, 0, &[about(1), atom(rt::CSTRING, 0, &utf16("C:\\My clips\\bees.wmv"))]);
+    let clips = [
+        container(rt::EX_MCI_MOVIE, 0, &[video]),
+        container(rt::EX_WAV_EMBEDDED, 0, &[about(2), atom(rt::EX_WAV_EMBEDDED_ATOM, 0, &le32(&[7, 10]))]),
+        container(rt::EX_WAV_EMBEDDED, 0, &[about(3), atom(rt::EX_WAV_EMBEDDED_ATOM, 0, &le32(&[8, 10]))]),
+    ];
+    let mut played = interactive(false, 6, 0, 0);
+    played[16] = 7;
+    let clip = |spid: u32, id: u32| {
+        let data = container(rt::CLIENT_DATA, 0, &[atom(rt::EX_OBJ_REF_ATOM, 0, &le32(&[id])), played.clone()]);
+        container(rt::SP_CONTAINER, 0, &[fsp(75, spid, 0xA00), anchor(100, 100, 400, 400), fopt(&[(prop::PIB, 1)]), data])
+    };
+    let mut effect = old_effect(1, false, [1, 2, 0, 0]);
+    // fSound and the sound.
+    effect[8 + 8 + 4] = 1 << 4;
+    effect[8 + 8 + 8] = 7;
+    let change = atom(rt::SLIDE_SHOW_SLIDE_INFO, 0, &[&le32(&[0, 7])[..], &[0, 6, 0x51, 0, 1, 0, 0, 0]].concat());
+    let shapes = [clip(2049, 1), clip(2050, 2), clip(2051, 3), with_effect(2052, &effect, &[])];
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), change, drawing(None, &shapes)]);
+    let p = open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, None, &[], &[sounds, container(rt::EX_OBJ_LIST, 0, &clips)]));
+    let s = &p.slides[0];
+    let wave = p.media.iter().find(|m| m.data.as_slice() == wave).unwrap();
+
+    let clip = |i: usize| match &s.shapes[i].kind {
+        ShapeKind::Media(clip) => clip,
+        other => panic!("{other:?}"),
+    };
+    let link = p.media.iter().find(|m| m.id == clip(0).media).and_then(|m| m.link.as_deref());
+    assert_eq!(link, Some("file:///C:\\My%20clips\\bees.wmv"));
+    assert!(clip(0).video && clip(0).loop_play && clip(0).poster.is_some());
+    assert!(!clip(1).video && clip(1).media == wave.id);
+    let played = s.shapes[1].click.as_ref().unwrap();
+    assert_eq!((&played.action, played.sound), (&Action::PlayMedia, Some(wave.id)));
+    // Without its sound it is the picture it was, which plays nothing.
+    assert!(matches!(s.shapes[2].kind, ShapeKind::Picture { .. }) && s.shapes[2].click.is_none());
+    let change = s.transition.as_ref().unwrap();
+    assert!(change.sound == Some(wave.id) && change.sound_loop);
+    let timing = s.timing.as_ref().unwrap();
+    assert_eq!(timing.media.iter().map(|m| m.2).collect::<Vec<_>>(), [wave.id]);
+    assert!(timing.xml.contains(&format!(r#"r:embed="{}""#, timing.media[0].0)));
+}
