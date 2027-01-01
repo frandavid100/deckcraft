@@ -1569,6 +1569,10 @@ fn embedded_objects_are_kept() {
     let kept = Some(("Excel.Sheet.8".to_string(), object.clone()));
     assert_eq!(of(&with(atom(rt::EX_OLE_OBJ_STG, 1, &packed(&object)), &[])), kept);
     assert_eq!(of(&with(atom(rt::EX_OLE_OBJ_STG, 0, &object), &[])), kept);
+    // With the border it is drawn with.
+    let p = with(atom(rt::EX_OLE_OBJ_STG, 0, &object), &[(prop::LINE_BOOLS, 0x0008_0008), (prop::LINE_STYLE, 2), (prop::LINE_DASHING, 6)]);
+    let ShapeKind::Opaque { xml, .. } = &p.slides[0].shapes[0].kind else { panic!("no object") };
+    assert!(xml.contains("thickThin") && xml.contains(r#"<a:prstDash val="dash"/>"#), "{xml}");
     // One that says it is bigger, or isn't an object, and one whose picture is cropped, stay a picture.
     let mut wrong = packed(&object);
     wrong[0] ^= 1;
