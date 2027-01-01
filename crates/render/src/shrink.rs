@@ -3,7 +3,7 @@
 //! photos that took longer than decoding and drawing them. Here it is done row by row, and without a
 //! copy of the picture in floating point.
 
-use image::RgbaImage;
+use image::{ImageBuffer, Pixel};
 
 /// The source pixels that make up one of the result, and how much each counts.
 struct Taps {
@@ -32,40 +32,79 @@ fn taps(from: u32, to: u32) -> Vec<Taps> {
         .collect()
 }
 
+/// How many threads to share a picture of `pixels` among: a small one is done sooner than they start.
+fn threads(pixels: usize) -> usize {
+    if cfg!(target_family = "wasm") || pixels < 1 << 20 {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
+}
+
 /// `img` in `to_w` × `to_h` pixels.
-pub fn triangle(img: &RgbaImage, to_w: u32, to_h: u32) -> RgbaImage {
+pub fn triangle<P>(img: &ImageBuffer<P, Vec<u8>>, to_w: u32, to_h: u32) -> ImageBuffer<P, Vec<u8>>
+where
+    P: Pixel<Subpixel = u8> + 'static,
+{
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 || to_w == 0 || to_h == 0 || (w, h) == (to_w, to_h) {
         return image::imageops::resize(img, to_w, to_h, image::imageops::FilterType::Triangle);
     }
-    let stride = w as usize * 4;
+    let of = usize::from(P::CHANNEL_COUNT);
+    let across = match of {
+        3 => across::<3>,
+        4 => across::<4>,
+        _ => return image::imageops::resize(img, to_w, to_h, image::imageops::FilterType::Triangle),
+    };
+    let stride = w as usize * of;
     let (columns, rows) = (taps(w, to_w), taps(h, to_h));
-    let mut out = RgbaImage::new(to_w, to_h);
-    let mut line = vec![0f32; stride];
-    for (row, out) in rows.iter().zip(out.chunks_exact_mut(to_w as usize * 4)) {
-        line.fill(0.0);
-        for (source, weight) in img.chunks_exact(stride).skip(row.first).zip(&row.weights) {
-            for (sum, value) in line.iter_mut().zip(source) {
-                *sum += f32::from(*value) * weight;
-            }
-        }
-        let (pixels, _) = line.as_chunks::<4>();
-        for (column, out) in columns.iter().zip(out.chunks_exact_mut(4)) {
-            let mut sum = [0f32; 4];
-            for (pixel, weight) in pixels[column.first..].iter().zip(&column.weights) {
-                for (sum, value) in sum.iter_mut().zip(pixel) {
-                    *sum += value * weight;
+    let mut out = ImageBuffer::new(to_w, to_h);
+    // The rows from `first` on, with `line` as room for one of the source.
+    let source: &[u8] = img;
+    let part = |first: usize, out: &mut [u8], line: &mut [f32]| {
+        for (row, out) in rows[first..].iter().zip(out.chunks_exact_mut(to_w as usize * of)) {
+            line.fill(0.0);
+            for (source, weight) in source.chunks_exact(stride).skip(row.first).zip(&row.weights) {
+                for (sum, value) in line.iter_mut().zip(source) {
+                    *sum += f32::from(*value) * weight;
                 }
             }
-            for (out, sum) in out.iter_mut().zip(sum) {
-                // The same as `round`, without a call for each value.
-                let sum = sum.clamp(0.0, 255.0);
-                let whole = sum as u8;
-                *out = whole + u8::from(sum - f32::from(whole) >= 0.5);
-            }
+            across(line, &columns, out);
         }
+    };
+    let threads = threads(w as usize * h as usize);
+    let each = (to_h as usize).div_ceil(threads);
+    let mut lines = vec![0f32; stride * threads];
+    let parts = out.chunks_mut(each * to_w as usize * of).zip(lines.chunks_exact_mut(stride)).enumerate();
+    if threads == 1 {
+        parts.for_each(|(i, (out, line))| part(i * each, out, line));
+    } else {
+        std::thread::scope(|scope| {
+            for (i, (out, line)) in parts {
+                let part = &part;
+                scope.spawn(move || part(i * each, out, line));
+            }
+        });
     }
     out
+}
+
+/// One row of the result from `line`, whose pixels have `N` values each.
+fn across<const N: usize>(line: &[f32], columns: &[Taps], out: &mut [u8]) {
+    let (pixels, _) = line.as_chunks::<N>();
+    for (column, out) in columns.iter().zip(out.as_chunks_mut::<N>().0) {
+        let mut sum = [0f32; N];
+        for (pixel, weight) in pixels[column.first..].iter().zip(&column.weights) {
+            for (sum, value) in sum.iter_mut().zip(pixel) {
+                *sum += value * weight;
+            }
+        }
+        for (out, sum) in out.iter_mut().zip(sum) {
+            // The same as `round`, without a call for each value.
+            let sum = sum.clamp(0.0, 255.0);
+            let whole = sum as u8;
+            *out = whole + u8::from(sum - f32::from(whole) >= 0.5);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -79,11 +118,23 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 24) as u8
         };
-        for ((w, h), (to_w, to_h)) in [((301, 200), (64, 43)), ((97, 131), (96, 130)), ((40, 9), (16, 1)), ((5, 300), (1, 64)), ((30, 20), (45, 60))]
-        {
-            let img = RgbaImage::from_fn(w, h, |_, _| image::Rgba([noise(), noise(), noise(), noise()]));
+        for ((w, h), (to_w, to_h)) in [
+            ((301, 200), (64, 43)),
+            ((97, 131), (96, 130)),
+            ((40, 9), (16, 1)),
+            ((5, 300), (1, 64)),
+            ((30, 20), (45, 60)),
+            ((1201, 1000), (512, 426)),
+            ((1500, 800), (4, 2)),
+        ] {
+            let img = image::RgbaImage::from_fn(w, h, |_, _| image::Rgba([noise(), noise(), noise(), noise()]));
             let expected = image::imageops::resize(&img, to_w, to_h, image::imageops::FilterType::Triangle);
             assert!(triangle(&img, to_w, to_h) == expected, "{w}×{h} to {to_w}×{to_h}");
+            // An opaque picture is the same made smaller before or after it gets its alpha.
+            let rgb = image::DynamicImage::ImageRgba8(img).into_rgb8();
+            let opaque = image::DynamicImage::ImageRgb8(rgb.clone()).into_rgba8();
+            let after = image::DynamicImage::ImageRgb8(triangle(&rgb, to_w, to_h)).into_rgba8();
+            assert!(after == triangle(&opaque, to_w, to_h), "opaque {w}×{h} to {to_w}×{to_h}");
         }
     }
 }
