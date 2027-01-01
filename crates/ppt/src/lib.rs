@@ -14,6 +14,7 @@ mod convert;
 mod doc;
 mod draw;
 mod geom;
+mod ole;
 mod record;
 mod text;
 

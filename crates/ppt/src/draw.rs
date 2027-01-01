@@ -207,6 +207,8 @@ pub struct RawShape<'a> {
     pub placeholder: Option<Placeholder>,
     /// The records of the shape's text box (`OfficeArtClientTextbox`).
     pub text: Option<Rec<'a>>,
+    /// The object of another program it shows, as the document lists them.
+    pub object: Option<u32>,
 }
 
 /// The top-level shapes and the background shape of a `DrawingContainer`.
@@ -273,6 +275,7 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
         is_group: false,
         placeholder: None,
         text: None,
+        object: None,
     };
     // Tables in specificity order: primary, then secondary and tertiary.
     let mut tables: Vec<Rec> = vec![];
@@ -318,6 +321,7 @@ fn shape<'a>(sp: &Rec<'a>) -> RawShape<'a> {
                 if let Some(p) = r.child(rt::PLACEHOLDER_ATOM) {
                     s.placeholder = Some(Placeholder { position: p.u32(0).unwrap_or(0), kind: p.u8(4).unwrap_or(0) });
                 }
+                s.object = r.child(rt::EX_OBJ_REF_ATOM).and_then(|o| o.u32(0));
             }
             rt::CLIENT_TEXTBOX => s.text = Some(r),
             _ => {}

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::PptError;
+use crate::ole::Object;
 use crate::record::{Rec, Records};
 
 pub mod rt {
@@ -46,6 +47,11 @@ pub mod rt {
     pub const HEADERS_FOOTERS: u16 = 0x0FD9;
     pub const HEADERS_FOOTERS_ATOM: u16 = 0x0FDA;
     pub const SLIDE_LIST_WITH_TEXT: u16 = 0x0FF0;
+    pub const EX_OBJ_LIST: u16 = 0x0409;
+    pub const EX_OBJ_REF_ATOM: u16 = 0x0BC1;
+    pub const EX_OLE_OBJ_ATOM: u16 = 0x0FC3;
+    pub const EX_OLE_EMBED: u16 = 0x0FCC;
+    pub const EX_OLE_OBJ_STG: u16 = 0x1011;
     pub const USER_EDIT: u16 = 0x0FF5;
     pub const CURRENT_USER: u16 = 0x0FF6;
     pub const DATETIME_MC: u16 = 0x0FF7;
@@ -96,6 +102,8 @@ pub struct Doc<'a> {
     pub masters: Vec<Listed<'a>>,
     pub slides: Vec<Listed<'a>>,
     pub notes: Vec<Listed<'a>>,
+    /// The objects of other programs.
+    pub objects: Vec<Object<'a>>,
     /// Slides the slide list names but whose objects couldn't be found: what a damaged file lost.
     pub lost: Vec<String>,
 }
@@ -183,7 +191,11 @@ pub fn read<'a>(current_user: &[u8], stream: &'a [u8]) -> Result<Doc<'a>, PptErr
     if lookup_kind(&persist, stream, rt::CRYPT_SESSION) {
         return Err(PptError::Encrypted);
     }
-    let mut doc = Doc { document, masters: vec![], slides: vec![], notes: vec![], lost: vec![] };
+    let mut objects = crate::ole::objects(&document);
+    for o in &mut objects {
+        o.storage = lookup(o.persist).filter(|r| r.kind == rt::EX_OLE_OBJ_STG);
+    }
+    let mut doc = Doc { document, masters: vec![], slides: vec![], notes: vec![], objects, lost: vec![] };
     // Each object is listed once. PowerPoint never lists one twice, and a hostile file that lists a
     // big drawing many times would otherwise have it converted again for every listing (shapes ×
     // listings, from linear input).
@@ -325,6 +337,12 @@ pub struct HeadersFooters {
 /// writer that adds one would otherwise put a NUL into the text, or make a tag name fail to match.
 fn cstring_units(b: &[u8]) -> impl Iterator<Item = u16> + '_ {
     b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0)
+}
+
+/// The text of a `CString` body, up to its first NUL.
+pub fn cstring(b: &[u8]) -> String {
+    let units = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0);
+    String::from_utf16_lossy(&units.collect::<Vec<u16>>())
 }
 
 /// The slides' headers and footers in `container` (a slide, or the document for every slide).
