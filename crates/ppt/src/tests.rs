@@ -1729,3 +1729,30 @@ fn sounds_and_clips_are_kept() {
     assert_eq!(timing.media.iter().map(|m| m.2).collect::<Vec<_>>(), [wave.id]);
     assert!(timing.xml.contains(&format!(r#"r:embed="{}""#, timing.media[0].0)));
 }
+
+#[test]
+fn embedded_fonts_are_kept() {
+    let entity = |name: &str| {
+        let mut b = utf16(name);
+        b.resize(64, 0);
+        b.extend([2, 0, 4, 0x22]);
+        atom(rt::FONT_ENTITY, 0, &b)
+    };
+    let face = |instance: u16, mark: u8| {
+        let mut b = vec![mark; 90];
+        b[..4].copy_from_slice(&90u32.to_le_bytes());
+        b[34..36].copy_from_slice(b"LP");
+        atom(rt::FONT_DATA, instance, &b)
+    };
+    let list = [entity("Arial"), entity("Meadow"), face(0, 1), face(3, 2), entity("Broken"), atom(rt::FONT_DATA, 0, b"not a font")];
+    let environment = container(rt::ENVIRONMENT, 0, &[container(rt::FONT_COLLECTION, 0, &list)]);
+    let document = container(rt::DOCUMENT, 0, &[environment]);
+    let mut p = Presentation::default();
+    crate::fonts::add(&mut p, &crate::record::Rec::at(&document, 0).unwrap());
+
+    let [font] = p.embedded_fonts.as_slice() else { panic!("{:?}", p.embedded_fonts) };
+    assert_eq!((font.typeface.as_str(), font.charset, font.pitch_family), ("Meadow", Some(2), Some(0x22)));
+    assert_eq!(font.panose.as_deref(), Some("01010101010101010101"));
+    let marks = font.faces().map(|id| id.and_then(|id| p.media(id)).map(|m| m.data[40]));
+    assert_eq!(marks, [Some(1), None, None, Some(2)]);
+}

@@ -15,6 +15,7 @@ mod convert;
 mod doc;
 mod draw;
 mod effects;
+mod fonts;
 mod geom;
 mod meta;
 mod ole;
