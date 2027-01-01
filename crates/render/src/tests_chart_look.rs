@@ -150,7 +150,7 @@ fn a_label_outside_a_negative_bar_is_below_it() {
     let label = LabelLook {
         value: true,
         position: Some("outEnd".into()),
-        text: TextLook { color: Some(ColorRef::rgb(BLUE)), ..Default::default() },
+        text: TextLook { size: Some(20.0), color: Some(ColorRef::rgb(BLUE)), ..Default::default() },
         ..Default::default()
     };
     let look = ChartLook { plot_at: Some(HALF), series: vec![SeriesLook { labels: label, ..Default::default() }], ..Default::default() };

@@ -125,5 +125,9 @@ fn editing_chart_after_native_reopen_does_not_export_a_stale_workbook() {
     let bytes = save(&mut s, "pptx");
     let back = deckcraft_pptx::import(&bytes).expect("PPTX");
     assert_eq!(chart(&back).series[0].values[0], Some(99.0));
-    assert!(chart(&back).kept.parts.is_empty(), "stale source workbook must not be attached to edited chart data");
+    // The workbook is a new one, and what was put on the chart is still there.
+    let kept = &chart(&back).kept.parts;
+    assert!(kept.iter().all(|p| p.bytes != WORKBOOK), "stale source workbook must not be attached to edited chart data");
+    assert!(kept.iter().any(|p| p.content_type.ends_with("spreadsheetml.sheet") && p.bytes.starts_with(b"PK")));
+    assert!(kept.iter().any(|p| p.bytes == DRAWING));
 }

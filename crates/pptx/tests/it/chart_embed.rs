@@ -21,7 +21,25 @@ fn chart_pptx() -> Vec<u8> {
     shape.kind = ShapeKind::Chart(Box::new(Chart::sample(ChartType::Pie)));
     slide.shapes.push(shape);
     p.slides.push(Arc::new(slide));
-    deckcraft_pptx::export(&p).expect("export")
+    without_workbook(&deckcraft_pptx::export(&p).expect("export"))
+}
+
+/// A presentation whose chart has lost the workbook that it is written with, to give it another.
+fn without_workbook(bytes: &[u8]) -> Vec<u8> {
+    let kept: Vec<(String, Vec<u8>)> = parts(bytes)
+        .into_iter()
+        .filter(|(name, _)| !name.starts_with("ppt/charts/_rels/") && !name.starts_with("ppt/embeddings/"))
+        .map(|(name, data)| {
+            if !(name.starts_with("ppt/charts/chart") && name.ends_with(".xml")) {
+                return (name, data);
+            }
+            let xml = String::from_utf8(data).expect("chart xml");
+            let (before, rest) = xml.split_once("<c:externalData").expect("a written chart has its workbook");
+            let (_, after) = rest.split_once("</c:externalData>").expect("the link's end");
+            (name, format!("{before}{after}").into_bytes())
+        })
+        .collect();
+    saved_zip(&kept)
 }
 
 /// Add an embedded workbook and point the chart part at it, the way PowerPoint writes a chart.
@@ -134,13 +152,18 @@ fn an_edited_chart_does_not_write_a_stale_workbook() {
     let value = chart.series.get_mut(0).and_then(|s| s.values.get_mut(0)).expect("value");
     *value = Some(99.0);
     let saved = parts(&deckcraft_pptx::export(&p).expect("export"));
-    assert!(saved.iter().all(|(n, _)| !n.starts_with("ppt/embeddings/")), "a stale workbook was written after the chart changed");
-    let xml = saved
-        .iter()
-        .find(|(n, _)| n.starts_with("ppt/charts/chart") && n.ends_with(".xml"))
-        .map(|(_, d)| String::from_utf8_lossy(d).into_owned())
-        .expect("chart xml");
-    assert!(!xml.contains("externalData"), "{xml}");
+    assert_workbook_has(&saved, "99");
+}
+
+/// The chart's only workbook is a new one, whose sheet has the value, and not the file's.
+fn assert_workbook_has(saved: &[(String, Vec<u8>)], value: &str) {
+    assert!(saved.iter().all(|(_, d)| d != WORKBOOK), "a stale workbook was written after the chart changed");
+    let books: Vec<_> = saved.iter().filter(|(n, _)| n.starts_with("ppt/embeddings/")).collect();
+    let [(name, book)] = books.as_slice() else { panic!("one workbook, not {}", books.len()) };
+    let sheet = text_of(&parts(book), "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains(&format!("<v>{value}</v>")), "{sheet}");
+    assert!(text_of(saved, "ppt/charts/chart1.xml").contains("externalData"));
+    assert!(text_of(saved, "ppt/charts/_rels/chart1.xml.rels").contains(name.trim_start_matches("ppt/")));
 }
 
 const CHART_STYLE: &[u8] = br#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" id="102"/>"#;
@@ -232,8 +255,7 @@ fn editing_a_chart_with_deleted_series_labels_still_writes_the_changes() {
         let chart = chart_of(&saved);
         assert_eq!(chart.series, expected, "the edit was lost (value={value:?}, labels={labels:?})");
         let saved = parts(&saved);
-        assert!(!text_of(&saved, "ppt/charts/chart1.xml").contains("externalData"), "the edited chart must not link to a stale workbook");
-        assert!(saved.iter().all(|(name, _)| !name.starts_with("ppt/embeddings/")), "the stale workbook was retained after an edit");
+        assert_workbook_has(&saved, &expected[0].values[0].expect("value").to_string());
     }
 }
 
@@ -299,7 +321,7 @@ fn kept_chart_parts_never_collide_with_written_parts() {
     pic.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media: img, ..Default::default() } };
     slide.shapes.push(pic);
     p.slides.push(Arc::new(slide));
-    let base = deckcraft_pptx::export(&p).expect("export");
+    let base = without_workbook(&deckcraft_pptx::export(&p).expect("export"));
     assert!(parts(&base).iter().any(|(n, d)| n == "ppt/media/image1.png" && *d == picture));
 
     // The chart's own relationships reach the slide picture's part and a drawing whose
