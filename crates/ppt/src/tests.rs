@@ -1533,3 +1533,50 @@ fn tables_are_read() {
         assert!(matches!(group(marked, parts).kind, ShapeKind::Group { .. }));
     }
 }
+
+/// A sheet or an equation goes along with the picture the slide shows of it.
+#[test]
+fn embedded_objects_are_kept() {
+    let object = crate::cfb::build(&[("Workbook", b"cells")]);
+    let packed = |bytes: &[u8]| {
+        // As PowerPoint writes it: the size, and a zlib stream that may lack its checksum.
+        let zipped = miniz_oxide::deflate::compress_to_vec_zlib(bytes, 6);
+        [(bytes.len() as u32).to_le_bytes().to_vec(), zipped[..zipped.len() - 4].to_vec()].concat()
+    };
+    let with = |storage: Vec<u8>, more: &[(u16, u32)]| {
+        let mut shown = fopt(&[&[(prop::PIB, 1)], more].concat());
+        shown = container(
+            rt::SP_CONTAINER,
+            0,
+            &[fsp(75, 2050, 0xA00), shown, anchor(400, 500, 2000, 1200), container(rt::CLIENT_DATA, 0, &[atom(rt::EX_OBJ_REF_ATOM, 0, &le32(&[7]))])],
+        );
+        let listed = atom(rt::EX_OLE_OBJ_ATOM, 1, &le32(&[1, 0, 7, 0, 5, 0]));
+        let names = atom(rt::CSTRING, 2, &utf16("Excel.Sheet.8"));
+        let list = container(rt::EX_OBJ_LIST, 0, &[container(rt::EX_OLE_EMBED, 0, &[listed, names])]);
+        let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &[shown])]);
+        // The fifth object of the test document is its storage here, and not a title master.
+        open_streams(streams_with_document(0xE391_C05F, 1, master(), slide, Some(storage), &[], &[list]))
+    };
+    let of = |p: &Presentation| match &p.slides[0].shapes[0].kind {
+        ShapeKind::Opaque { xml, preview, label, parts } => {
+            assert!(preview.is_some() && xml.contains("oleObj"));
+            let kept = p.media.iter().find(|m| m.id == parts[0].2).unwrap();
+            Some((label.clone(), kept.data.to_vec()))
+        }
+        ShapeKind::Picture { .. } => None,
+        other => panic!("{other:?}"),
+    };
+    let kept = Some(("Excel.Sheet.8".to_string(), object.clone()));
+    assert_eq!(of(&with(atom(rt::EX_OLE_OBJ_STG, 1, &packed(&object)), &[])), kept);
+    assert_eq!(of(&with(atom(rt::EX_OLE_OBJ_STG, 0, &object), &[])), kept);
+    // One that says it is bigger, or isn't an object, and one whose picture is cropped, stay a picture.
+    let mut wrong = packed(&object);
+    wrong[0] ^= 1;
+    for (storage, more) in [
+        (atom(rt::EX_OLE_OBJ_STG, 1, &wrong), &[][..]),
+        (atom(rt::EX_OLE_OBJ_STG, 0, b"other"), &[]),
+        (atom(rt::EX_OLE_OBJ_STG, 0, &object), &[(prop::CROP_LEFT, 0x4000)]),
+    ] {
+        assert_eq!(of(&with(storage, more)), None);
+    }
+}

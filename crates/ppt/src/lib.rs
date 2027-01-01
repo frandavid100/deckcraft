@@ -16,6 +16,7 @@ mod doc;
 mod draw;
 mod geom;
 mod meta;
+mod ole;
 mod record;
 mod show;
 mod table;
