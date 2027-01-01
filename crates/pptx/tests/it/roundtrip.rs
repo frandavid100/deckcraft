@@ -247,6 +247,7 @@ pub fn rich_deck() -> Presentation {
             alpha: Some(0.5),
             adjust: PictureAdjust { brightness: 0.2, contrast: -0.1, grayscale: true, ..Default::default() },
             upright: false,
+            pdf: None,
             artistic: None,
             layer: None,
         },

@@ -192,6 +192,7 @@ fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
             .layer
             .as_deref()
             .map(|l| Box::new(cd_style::PictureLayer { original: media_id_to(l.original), made: media_id_to(l.made), effects: l.effects.clone() })),
+        pdf: p.pdf.map(|c| cd_style::PdfCopy { pdf: media_id_to(c.pdf), of: media_id_to(c.of) }),
     }
 }
 
@@ -208,6 +209,7 @@ fn picture_fill_from(p: cd_style::PictureFill) -> dm_style::PictureFill {
         layer: p
             .layer
             .map(|l| Box::new(dm_style::PictureLayer { original: media_id_from(l.original), made: media_id_from(l.made), effects: l.effects })),
+        pdf: p.pdf.map(|c| dm_style::PdfCopy { pdf: media_id_from(c.pdf), of: media_id_from(c.of) }),
     }
 }
 

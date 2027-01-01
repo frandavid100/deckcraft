@@ -206,6 +206,11 @@ impl Session {
             && let Some(i) = st.interaction.take()
             && !Arc::ptr_eq(&i.doc, &st.doc)
         {
+            let stale = crate::cmd::smartart::redraw::stale(&i.doc, &st.doc);
+            if !stale.is_empty() {
+                crate::cmd::smartart::redraw::redraw(Arc::make_mut(&mut st.doc), stale);
+                st.revision += 1;
+            }
             crate::push_undo(st, HistoryEntry { label: i.label, doc: i.doc, selection: i.selection, vertex_kind: i.vertex_kind });
         }
     }

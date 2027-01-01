@@ -374,7 +374,8 @@ pub struct Shape {
     /// Add-in tags (`p:custDataLst` → `ppt/tags/tagN.xml`): name/value pairs kept for round trip.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<(String, String)>,
-    /// Unmodelled XML kept for round-trip (extension lists etc.).
+    /// What tells the object apart from any other, in any file (`a16:creationId`): a GUID. A copy
+    /// has the same one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
     /// On a SmartArt group: the diagram's text outline, from which its shapes are regenerated.

@@ -847,6 +847,11 @@ impl Session {
         let mut sel = st.selection.clone();
         let r = f(&mut doc, &mut sel)?;
         cmd::arrange::refit_groups(&st.doc, &mut doc);
+        // Once at the end of a drag, not at each of its steps.
+        if st.interaction.is_none() {
+            let stale = crate::cmd::smartart::redraw::stale(&st.doc, &doc);
+            crate::cmd::smartart::redraw::redraw(&mut doc, stale);
+        }
         connect::reroute(&mut doc, reroute_selection.unwrap_or(&sel));
         st.doc = Arc::new(doc);
         st.selection = sel;

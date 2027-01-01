@@ -285,12 +285,13 @@ impl<'a> Media<'a> {
     }
 }
 
-/// A shape without its ids (shape and media), for comparing across decks.
+/// A shape without its ids (shape, media and the one of any file), for comparing across decks.
 fn plain_shape(s: &Shape) -> Shape {
     let mut c = s.clone();
     fn rec(shapes: &mut [Shape]) {
         for s in shapes {
             s.id = ShapeId(0);
+            s.raw_ext = None;
             if let Some(ch) = s.children_mut() {
                 rec(ch);
             }

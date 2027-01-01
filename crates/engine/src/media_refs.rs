@@ -38,6 +38,10 @@ macro_rules! walkers {
                 f(&$($m)? l.original);
                 f(&$($m)? l.made);
             }
+            if let Some(c) = &$($m)? p.pdf {
+                f(&$($m)? c.pdf);
+                f(&$($m)? c.of);
+            }
         }
 
         pub fn fill(x: &$($m)? Fill, f: &mut F) {

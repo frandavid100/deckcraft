@@ -4,7 +4,8 @@
 
 use std::io::{Cursor, Read, Write};
 
-use deckcraft_model::defaults;
+use deckcraft_model::style::{PdfCopy, PictureFill};
+use deckcraft_model::{Shape, ShapeId, ShapeKind, Xfrm, defaults};
 
 const SVG_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 const IMAGE_REL_TYPE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
@@ -176,4 +177,32 @@ fn shape_picture_fill_with_raster_fallback_and_svg_blip_keeps_both_on_save() {
     let loaded = deckcraft_pptx::import(&input).expect("import");
     let saved = deckcraft_pptx::export(&loaded).expect("export");
     assert_saved_blip_has_raster_and_svg(&saved, "sp", "Vector Fill Shape", &png, SVG_BYTES);
+}
+
+/// PowerPoint for Mac has some pictures in PDF too. That copy, and what tells an object apart in any
+/// file, go through a round trip.
+#[test]
+fn a_picture_keeps_its_pdf_and_its_creation_id() {
+    let mut p = defaults::new_presentation(None);
+    let png = p.add_media("a.png", "image/png", sample_png()).unwrap();
+    let pdf = p.add_media("a.pdf", "application/pdf", b"%PDF-1.4".to_vec()).unwrap();
+    let guid = "{0D7E4C1A-5B2F-4B6E-9C3D-1F2A3B4C5D6E}";
+    let fill = PictureFill { media: png, pdf: Some(PdfCopy { pdf, of: png }), ..Default::default() };
+    let id = ShapeId(p.alloc_id().unwrap());
+    let s = Shape {
+        id,
+        name: "Pasted".into(),
+        xfrm: Some(Xfrm::new(10.0, 10.0, 50.0, 50.0)),
+        kind: ShapeKind::Picture { fill },
+        raw_ext: Some(guid.into()),
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(s);
+    let back = deckcraft_pptx::import(&deckcraft_pptx::export(&p).unwrap()).unwrap();
+    let s = back.slides[0].shapes.iter().find(|s| s.name == "Pasted").unwrap();
+    assert_eq!(s.raw_ext.as_deref(), Some(guid));
+    let ShapeKind::Picture { fill } = &s.kind else { panic!("a picture") };
+    let copy = fill.pdf.unwrap();
+    assert_eq!(copy.of, fill.media);
+    assert_eq!(&back.media(copy.pdf).unwrap().data[..], b"%PDF-1.4");
 }

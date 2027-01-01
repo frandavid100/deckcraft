@@ -24,6 +24,7 @@ mod edit;
 mod layout;
 mod nodes;
 mod paint;
+pub(crate) mod redraw;
 
 use edit::{
     add_node, change_colors, change_layout, change_style, demote, from_text, nodes, promote, remove_node, set_nodes, set_picture, to_shapes, to_text,
