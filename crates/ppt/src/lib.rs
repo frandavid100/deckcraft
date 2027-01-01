@@ -18,6 +18,7 @@ mod geom;
 mod meta;
 mod record;
 mod show;
+mod table;
 mod text;
 
 use deckcraft_model::Presentation;
