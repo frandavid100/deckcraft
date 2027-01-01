@@ -852,7 +852,9 @@ impl Session {
             let stale = crate::cmd::smartart::redraw::stale(&st.doc, &doc);
             crate::cmd::smartart::redraw::redraw(&mut doc, stale);
         }
-        connect::reroute(&mut doc, reroute_selection.unwrap_or(&sel));
+        // A drag is measured from where it began, not from its last step.
+        let before = st.interaction.as_ref().map_or(&st.doc, |i| &i.doc);
+        connect::reroute(before, &mut doc, reroute_selection.unwrap_or(&sel));
         st.doc = Arc::new(doc);
         st.selection = sel;
         st.revision += 1;
