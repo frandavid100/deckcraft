@@ -1,7 +1,7 @@
 //! Objects of other programs (a sheet, an equation, a chart) kept in the presentation: the object
 //! itself goes along with the picture the slide shows of it.
 
-use deckcraft_model::style::{ColorBase, PictureFill};
+use deckcraft_model::style::{ColorBase, Compound, Dash, PictureFill};
 use deckcraft_model::{Fill, Line, Xfrm};
 
 use crate::cfb::u32_at;
@@ -116,5 +116,13 @@ fn solid(fill: Option<&Fill>) -> Option<String> {
 fn outline(line: Option<&Line>) -> Option<String> {
     let fill = solid(line.and_then(|l| l.fill.as_ref()))?;
     let width = line.and_then(|l| l.width).unwrap_or(0.75);
-    Some(format!(r#"<a:ln w="{}">{fill}</a:ln>"#, (width * 12700.0).round().clamp(0.0, 20_116_800.0) as i64))
+    let compound = match line.and_then(|l| l.compound) {
+        None | Some(Compound::Single) => String::new(),
+        Some(c) => format!(r#" cmpd="{}""#, c.xml()),
+    };
+    let dash = match line.and_then(|l| l.dash.as_ref()) {
+        Some(Dash::Preset { name }) if name != "solid" => format!(r#"<a:prstDash val="{name}"/>"#),
+        _ => String::new(),
+    };
+    Some(format!(r#"<a:ln w="{}"{compound}>{fill}{dash}</a:ln>"#, (width * 12700.0).round().clamp(0.0, 20_116_800.0) as i64))
 }
