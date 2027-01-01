@@ -13,12 +13,19 @@ use kurbo::{Affine, Point, Rect, Size};
 use vello_cpu::RenderContext;
 
 /// The typeface the file asks for; the theme's where it asks for none.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Face<'a> {
     latin: Option<&'a str>,
     ea: Option<&'a str>,
     cs: Option<&'a str>,
     italic: Option<bool>,
+}
+
+/// The theme's body font. A chart does not take the presentation's default text style.
+impl Default for Face<'_> {
+    fn default() -> Self {
+        Face { latin: Some("+mn-lt"), ea: Some("+mn-ea"), cs: Some("+mn-cs"), italic: None }
+    }
 }
 
 impl<'a> Face<'a> {
@@ -39,7 +46,7 @@ impl<'a> Face<'a> {
 
     /// Whether it is another than the theme's.
     pub(crate) fn named(self) -> bool {
-        self.latin.is_some()
+        self.latin.is_some_and(|f| !f.starts_with('+'))
     }
 
     /// Give it to a run that has none of its own.

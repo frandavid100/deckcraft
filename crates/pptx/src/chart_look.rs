@@ -16,6 +16,7 @@ pub(crate) fn read(c: &Chart) -> Option<ChartLook> {
     let raw = c.raw.as_deref()?;
     let mut root = craft_drawingml::xmlx::parse(raw.as_bytes()).ok()?;
     craft_drawingml::xmlx::resolve_mc(&mut root);
+    let own_theme = own_theme(c);
     let chart = root.child(Local("chart"))?;
     let plot = chart.child(Local("plotArea"))?;
     let legend = chart.child(Local("legend"));
@@ -35,9 +36,9 @@ pub(crate) fn read(c: &Chart) -> Option<ChartLook> {
     Some(ChartLook {
         // Newer programs write their own number for it, which starts at 101.
         style: if c.style > 100 { c.style - 100 } else { c.style },
-        colors: colors(c),
+        colors: own_theme.as_ref().and_then(colors),
         color_map: root.child(Local("clrMapOvr")).map(|m| m.attrs.iter().map(|a| (a.0.clone(), a.1.clone())).collect()).unwrap_or_default(),
-        text: text(root.child(Local("txPr"))),
+        text: text(root.child(Local("txPr"))).over(&fonts(own_theme.as_ref())),
         title: self::title(title),
         legend: text(legend.and_then(|l| l.child(Local("txPr")))),
         title_box: painted(title),
@@ -291,12 +292,23 @@ fn series(s: &El, group: &El) -> SeriesLook {
     }
 }
 
-/// The colours of the chart's own theme, when it brings one.
-fn colors(c: &Chart) -> Option<deckcraft_color::ColorScheme> {
+/// The chart's own theme, when it brings one.
+fn own_theme(c: &Chart) -> Option<El> {
     let rel = c.kept.rels.iter().find(|r| !r.external && r.rel_type.ends_with("/themeOverride"))?;
     let part = c.kept.parts.iter().find(|p| p.name.eq_ignore_ascii_case(&rel.part))?;
-    let root = craft_drawingml::xmlx::parse(&part.bytes).ok()?;
-    let list = root.child(Local("clrScheme"))?;
+    craft_drawingml::xmlx::parse(&part.bytes).ok()
+}
+
+/// The body font of the chart's own theme: what its text takes when it names none.
+fn fonts(own_theme: Option<&El>) -> TextLook {
+    let minor = own_theme.and_then(|t| t.child(Local("fontScheme"))?.child(Local("minorFont")));
+    let face = |name| minor?.child(Local(name))?.attr("typeface").filter(|f| !f.is_empty()).map(str::to_string);
+    TextLook { font: face("latin"), font_ea: face("ea"), font_cs: face("cs"), ..Default::default() }
+}
+
+/// The colours of the chart's own theme.
+fn colors(own_theme: &El) -> Option<deckcraft_color::ColorScheme> {
+    let list = own_theme.child(Local("clrScheme"))?;
     let mut scheme = deckcraft_model::theme::Theme::default().colors;
     for slot in SchemeSlot::THEME {
         if let Some(color) = list.child(Local(slot.xml_name())).and_then(craft_drawingml::read::color) {
@@ -369,9 +381,9 @@ mod tests {
     }
 
     #[test]
-    fn the_colours_of_its_own_theme() {
+    fn the_colours_and_font_of_its_own_theme() {
         use craft_drawingml::chart::{ChartKept, ChartRel};
-        let theme = r#"<a:themeOverride xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:clrScheme name="x"><a:accent1><a:srgbClr val="123456"/></a:accent1></a:clrScheme></a:themeOverride>"#;
+        let theme = r#"<a:themeOverride xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:clrScheme name="x"><a:accent1><a:srgbClr val="123456"/></a:accent1></a:clrScheme><a:fontScheme name="x"><a:minorFont><a:latin typeface="Lato"/><a:ea typeface=""/></a:minorFont></a:fontScheme></a:themeOverride>"#;
         let part = craft_drawingml::chart::ChartPart {
             name: "ppt/theme/themeOverride1.xml".into(),
             content_type: String::new(),
@@ -383,5 +395,6 @@ mod tests {
         let raw = format!(r#"<c:chartSpace {NS}><c:chart><c:plotArea/></c:chart></c:chartSpace>"#);
         let l = read(&Chart { raw: Some(raw), kept, ..Default::default() }).unwrap();
         assert_eq!(l.colors.unwrap().get(SchemeSlot::Accent1), Rgba::rgb(0x12, 0x34, 0x56));
+        assert_eq!((l.text.font.as_deref(), l.text.font_ea), (Some("Lato"), None));
     }
 }

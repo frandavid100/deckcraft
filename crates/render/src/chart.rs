@@ -2108,6 +2108,20 @@ mod tests {
     }
 
     #[test]
+    fn chart_text_takes_the_theme_font_and_not_the_default_text_style() {
+        let width = |font: Option<&str>| {
+            let mut p = deckcraft_model::Presentation::default();
+            let mut level = p.default_text_style.level(0).cloned().unwrap_or_default();
+            level.run.font = font.map(String::from);
+            p.default_text_style.set(0, level);
+            let rctx = Ctx::for_slide(&p, &p.slides[0]).expect("slide context");
+            let style = Style { size: 18.0, bold: false, col: Rgba::BLACK, face: Face::default() };
+            title_layout(&rctx, "Willows and maples", style, Rect::new(0.0, 0.0, 600.0, 100.0)).lines[0].caret_x.clone()
+        };
+        assert_eq!(width(Some("Courier New")), width(None));
+    }
+
+    #[test]
     fn chart_titles_wrap_and_report_their_actual_height() {
         let p = deckcraft_model::Presentation::default();
         let rctx = Ctx::for_slide(&p, &p.slides[0]).expect("slide context");
