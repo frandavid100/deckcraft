@@ -124,6 +124,13 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         };
     }
 
+    // Every slide's id before any slide or master, as links of both point at them.
+    let slides: Vec<(&Listed, SlideId)> =
+        d.slides.iter().filter(|s| s.rec.kind == rt::SLIDE).filter_map(|s| cx.alloc().map(|id| (s, SlideId(id)))).collect();
+    for (s, id) in &slides {
+        cx.slide_ids.entry(s.slide_id).or_insert(*id);
+    }
+
     // Main masters first, then title masters as layouts of theirs.
     let mut masters: HashMap<u32, MasterInfo<'a>> = HashMap::new();
     for m in d.masters.iter().filter(|m| m.rec.kind == rt::MAIN_MASTER) {
@@ -150,12 +157,6 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
             notes_of.entry(id).or_insert(i);
         }
     }
-    // Every slide's id before any slide, as links point forwards too.
-    let slides: Vec<(&Listed, SlideId)> =
-        d.slides.iter().filter(|s| s.rec.kind == rt::SLIDE).filter_map(|s| cx.alloc().map(|id| (s, SlideId(id)))).collect();
-    for (s, id) in &slides {
-        cx.slide_ids.entry(s.slide_id).or_insert(*id);
-    }
     for (s, id) in slides {
         if let Some(slide) = cx.slide(d, s, id, &masters, &notes_of) {
             cx.p.slides.push(Arc::new(slide));
@@ -174,8 +175,8 @@ struct MasterInfo<'a> {
     layout: Option<LayoutId>,
     /// This master's slide id, then its main master's for a title master.
     ids: Chain,
-    /// The text of the master's footer, where an asterisk stands for the footer a slide gives.
-    footer: String,
+    /// The text of the master's footer, in pieces: between them goes the footer a slide gives.
+    footer: Vec<String>,
     /// The master's background, for the slides that follow it with a colour scheme of their own.
     background: Option<RawShape<'a>>,
 }
@@ -196,13 +197,13 @@ impl<'a> Ctx<'a> {
         let ids = [Some(m.slide_id), None];
         let scope = Scope { scheme, styles: &styles, outline: &m.outline, numbering: &[], master: true, masters: ids };
         master.background = drawing.background.as_ref().and_then(|b| self.background(b, &scope));
-        let mut footer = String::new();
+        let mut footer = vec![];
         for raw in &drawing.shapes {
             if let Some(ph) = raw.placeholder.filter(|p| p.kind != 0) {
                 if ph_type(ph.kind) == Some(PhType::Footer)
                     && let Some(block) = self.text_block(raw, &scope)
                 {
-                    footer = String::from_utf16_lossy(&block.chars);
+                    footer = footer_pieces(&block);
                 }
                 // The master's placeholders set where new slides' placeholders go.
                 if let (Some(kind), Some(x)) = (ph_type(ph.kind), raw.anchor.map(|a| xfrm(&a, TOP, 0.0, false, false)))
@@ -261,7 +262,14 @@ impl<'a> Ctx<'a> {
         self.remember_master_props(m.slide_id, &drawing.shapes, 0);
         let ids = [Some(m.slide_id), parent.ids[0]];
         let scope = Scope { scheme, styles: &parent.styles, outline: &m.outline, numbering: &[], master: true, masters: ids };
-        let background = if atom.follow_master_background { None } else { drawing.background.as_ref().and_then(|b| self.background(b, &scope)) };
+        let background = if !atom.follow_master_background {
+            drawing.background.as_ref().and_then(|b| self.background(b, &scope))
+        } else if scheme != parent.scheme {
+            // The main master's, in this one's colours.
+            parent.background.as_ref().and_then(|b| self.background(b, &scope))
+        } else {
+            None
+        };
         let shapes: Vec<Shape> =
             drawing.shapes.iter().filter(|r| r.placeholder.is_none_or(|p| p.kind == 0)).filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
         // Its placeholders follow the main master's title layout, with ids of their own.
@@ -388,8 +396,11 @@ impl<'a> Ctx<'a> {
         let mut shapes: Vec<Shape> = drawing.shapes.iter().filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
         // The slide's own headers and footers, else the document's for every slide.
         if let Some(mut hf) = doc::headers_footers(&s.rec).or_else(|| doc::headers_footers(&d.document)) {
-            if let Some(m) = info.as_ref().filter(|m| !m.footer.is_empty()) {
-                hf.footer_text = m.footer.replace('*', &hf.footer_text).trim().to_string();
+            if let Some(pieces) = info.as_ref().map(|m| &m.footer).filter(|p| !p.is_empty()) {
+                let own: usize = pieces.iter().map(String::len).sum();
+                if own.saturating_add((pieces.len() - 1).saturating_mul(hf.footer_text.len())) <= MAX_FOOTER {
+                    hf.footer_text = pieces.join(&hf.footer_text).trim().to_string();
+                }
             }
             self.footers(&mut shapes, &hf);
         }
@@ -448,7 +459,7 @@ impl<'a> Ctx<'a> {
                 None => block.text_type == ty::NOTES,
             };
             if is_notes {
-                let mut body = self.text_body(&block, &scope, &raw.props);
+                let mut body = self.text_body(&block, &scope, &raw.props, false);
                 body.body = BodyProps::default();
                 return body;
             }
@@ -500,6 +511,11 @@ impl<'a> Ctx<'a> {
             hidden: props.flag(prop::GROUP_BOOLS, 1).unwrap_or(false),
             ..Default::default()
         };
+        for i in &raw.interactions {
+            let link = self.hyperlink(i);
+            let slot = if i.hover { &mut s.hover } else { &mut s.click };
+            *slot = slot.take().or(link);
+        }
         if raw.is_group {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
@@ -538,23 +554,17 @@ impl<'a> Ctx<'a> {
             s.effects = Some(Effects { outer_shadow: Some(shadow), ..Default::default() });
         }
         if let Some(block) = self.text_block(raw, scope) {
-            let mut text = self.text_body(&block, scope, &props);
-            if raw.flip_v {
-                // A shape upside down here keeps its text upright; in the model it turns it over.
-                text.body.rot = if text.body.rot.is_some() { None } else { Some(180.0) };
-            }
-            s.text = Some(text);
+            s.text = Some(self.text_body(&block, scope, &props, raw.flip_v));
         } else if ph.is_some() {
             // An empty placeholder draws nothing (its prompt shows only while editing).
             s.text = Some(TextBody::default());
         }
-        if let Some(text) = props.string(prop::WORD_ART_TEXT).filter(|_| !matches!(s.kind, ShapeKind::Picture { .. })) {
+        // fGtext: the property is the shape's text, and not one it had once.
+        if let Some(text) = props
+            .string(prop::WORD_ART_TEXT)
+            .filter(|_| props.flag(prop::WORD_ART_BOOLS, 14) == Some(true) && !matches!(s.kind, ShapeKind::Picture { .. }))
+        {
             word_art(&mut s, raw.shape_type, &text, &props);
-        }
-        for i in &raw.interactions {
-            let link = self.hyperlink(i);
-            let slot = if i.hover { &mut s.hover } else { &mut s.click };
-            *slot = slot.take().or(link);
         }
         Some(s)
     }
@@ -565,7 +575,8 @@ impl<'a> Ctx<'a> {
         let gain = props.fixed(prop::PICTURE_CONTRAST).unwrap_or(1.0).max(0.0);
         PictureAdjust {
             brightness: (props.fixed(prop::PICTURE_BRIGHTNESS).unwrap_or(0.0) * 2.0).clamp(-1.0, 1.0),
-            contrast: if gain > 1.0 { 1.0 - 1.0 / gain } else { gain - 1.0 },
+            // Drawing takes a contrast above 0 as a gain of 1 / (1 - 0.99 × it).
+            contrast: if gain > 1.0 { ((1.0 - 1.0 / gain) / 0.99).min(1.0) } else { gain - 1.0 },
             grayscale: props.flag(prop::PICTURE_BOOLS, 2).unwrap_or(false),
             bilevel: props.flag(prop::PICTURE_BOOLS, 1).filter(|&on| on).map(|_| 0.5),
             clear_color: props.get(prop::PICTURE_TRANSPARENT).filter(|&c| c != u32::MAX).map(|c| self.color(c, props, scope, 0)),
@@ -579,7 +590,7 @@ impl<'a> Ctx<'a> {
         let link = self.links.get(&i.link);
         let action = match i.action {
             // InteractiveInfoActionEnum: a program, a jump, a hyperlink.
-            2 => Action::Program { path: link.map(|l| l.target.clone()).filter(|t| !t.is_empty())? },
+            2 => Action::Program { path: Some(i.name.clone()).filter(|t| !t.is_empty())? },
             3 => match i.jump {
                 1 => Action::NextSlide,
                 2 => Action::PreviousSlide,
@@ -612,15 +623,16 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// The links on a text block, in order and not overlapping: (start, end, hover, link).
-    fn text_links(&self, block: &TextBlock) -> Vec<(usize, usize, bool, Hyperlink)> {
+    /// The links on a text block for a click or for the pointer over them, in order and not
+    /// overlapping: (start, end, link). The same text can have one of each.
+    fn text_links(&self, block: &TextBlock, hover: bool) -> Vec<(usize, usize, Hyperlink)> {
         let mut out: Vec<_> = block
             .links
             .iter()
-            .filter(|(from, to, _)| from < to)
-            .filter_map(|(from, to, i)| Some((*from as usize, *to as usize, i.hover, self.hyperlink(i)?)))
+            .filter(|(from, to, i)| from < to && i.hover == hover)
+            .filter_map(|(from, to, i)| Some((*from as usize, *to as usize, self.hyperlink(i)?)))
             .collect();
-        out.sort_by_key(|l| (l.0, l.2));
+        out.sort_by_key(|l| l.0);
         let mut end = 0;
         out.retain(|l| {
             let keep = l.0 >= end;
@@ -666,16 +678,18 @@ impl<'a> Ctx<'a> {
         if flags & 0x10 != 0 {
             // A system colour index; the high ones stand for the shape's own fill and line colours,
             // changed as the second byte says by the third's amount.
-            let other = match r {
-                0xF0 => Some(prop::FILL_COLOR),
-                0xF1 => Some(prop::LINE_COLOR),
-                0xF3 => Some(prop::FILL_BACK_COLOR),
-                _ => None,
+            let (id, usual) = match r {
+                0xF0 => (prop::FILL_COLOR, Rgba::WHITE),
+                0xF1 | 0xF2 => (prop::LINE_COLOR, Rgba::BLACK),
+                0xF3 => (prop::SHADOW_COLOR, Rgba::rgb(0x80, 0x80, 0x80)),
+                0xF5 => (prop::FILL_BACK_COLOR, Rgba::WHITE),
+                _ => return Rgba::BLACK,
             };
-            return match other.and_then(|id| props.get(id)) {
-                Some(o) if depth < 2 => modified(self.color(o, props, scope, depth + 1), g, b),
-                _ => Rgba::BLACK,
-            };
+            if depth >= 2 {
+                return Rgba::BLACK;
+            }
+            let other = props.get(id).map_or(usual, |o| self.color(o, props, scope, depth + 1));
+            return modified(other, g, b);
         }
         if flags & 0x01 != 0 {
             return Rgba::BLACK;
@@ -821,7 +835,7 @@ impl<'a> Ctx<'a> {
                 .and_then(|r| text::read_block(r.clone()))
                 .map(|mut b| {
                     b.outline_index = Some(i as usize);
-                    b.links.extend(own.links.iter().copied());
+                    b.links.extend(own.links.iter().cloned());
                     b
                 })
                 .or(Some(own)),
@@ -829,15 +843,14 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn text_body(&self, block: &TextBlock, scope: &Scope, props: &Props) -> TextBody {
+    fn text_body(&self, block: &TextBlock, scope: &Scope, props: &Props, upside_down: bool) -> TextBody {
         let inset = |id, d: f64| props.get(id).map_or(d, |v| f64::from(v as i32) / EMU).max(0.0);
-        // Lines running down or up the page, then the whole text turned by quarters.
-        let flow = match props.get(prop::TEXT_FLOW) {
-            Some(1 | 3) => 1,
-            Some(2) => 3,
-            _ => 0,
-        };
-        let (vert, rot) = match (flow + props.get(prop::TEXT_DIRECTION).unwrap_or(0) % 4) % 4 {
+        // Lines running down the page, then the whole text turned by quarters. PowerPoint 97 to 2003
+        // has only these two flows, and reads the others as lines across ([MS-ODRAW] §2.4.5, notes).
+        let flow = u32::from(matches!(props.get(prop::TEXT_FLOW), Some(1 | 4)));
+        // A shape upside down here keeps its text upright; in the model it turns it over.
+        let over = if upside_down { 2 } else { 0 };
+        let (vert, rot) = match (flow + props.get(prop::TEXT_DIRECTION).unwrap_or(0) % 4 + over) % 4 {
             1 => (Some(TextDir::Vertical), None),
             2 => (None, Some(180.0)),
             3 => (Some(TextDir::Vertical270), None),
@@ -886,7 +899,7 @@ impl<'a> Ctx<'a> {
         // run, break and field made text with many runs quadratic: 1M one-character runs, about 10 MB
         // of file, took minutes.
         let run_at = |starts: &[usize], i: usize| starts.partition_point(|&s| s <= i).checked_sub(1);
-        let links = self.text_links(block);
+        let links = [false, true].map(|hover| (hover, self.text_links(block, hover)));
         let mut out = vec![];
         let mut start = 0usize;
         loop {
@@ -929,20 +942,20 @@ impl<'a> Ctx<'a> {
             let mut i = start;
             while i < end {
                 let mut props = self.run_props(&cf_at(i), &scope.scheme);
-                // The link here, and where it next starts or ends.
-                let next_link = links.partition_point(|l| l.1 <= i);
-                let link_change = match links.get(next_link) {
-                    Some((from, to, hover, link)) if *from <= i => {
-                        *(if *hover { &mut props.hover } else { &mut props.link }) = Some(link.clone());
-                        // A link is underlined without its text saying so.
-                        if !*hover && props.underline.as_deref() == Some("none") {
-                            props.underline = None;
-                        }
-                        *to
+                // The links here, and where one next starts or ends.
+                let mut link_change = end;
+                for (hover, links) in &links {
+                    let Some((from, to, link)) = links.get(links.partition_point(|l| l.1 <= i)) else { continue };
+                    link_change = link_change.min(if *from <= i { *to } else { *from });
+                    if *from > i {
+                        continue;
                     }
-                    Some((from, ..)) => *from,
-                    None => end,
-                };
+                    *(if *hover { &mut props.hover } else { &mut props.link }) = Some(link.clone());
+                    // A link is underlined without its text saying so.
+                    if !*hover && props.underline.as_deref() == Some("none") {
+                        props.underline = None;
+                    }
+                }
                 let c = chars.get(i).copied().unwrap_or(0);
                 if let Some(k) = fields.get(&i) {
                     let field = match k {
@@ -1062,21 +1075,51 @@ impl<'a> Ctx<'a> {
     }
 }
 
+/// Most bytes of a footer made from the master's and the slide's: every slide has a copy of it.
+const MAX_FOOTER: usize = 4096;
+
+/// The text of a master's footer, cut where the footer a slide gives goes. None without text.
+fn footer_pieces(block: &TextBlock) -> Vec<String> {
+    let mut at: Vec<usize> = block.footers.iter().map(|&p| p as usize).filter(|&p| block.chars.get(p) == Some(&u16::from(b'*'))).collect();
+    at.sort_unstable();
+    at.dedup();
+    let mut out = vec![];
+    let mut start = 0;
+    for end in at.into_iter().chain([block.chars.len()]) {
+        out.push(String::from_utf16_lossy(block.chars.get(start..end).unwrap_or_default()));
+        start = end + 1;
+    }
+    if block.chars.is_empty() { vec![] } else { out }
+}
+
 /// A colour changed as a `sysIndex` colour says: made darker or lighter by a factor of 255, or
-/// with an amount added to it, taken from it or it taken from the amount.
+/// with an amount added to it, taken from it or it taken from the amount. It can be made grey first,
+/// and its high bits or all of them turned over after.
 fn modified(c: Rgba, how: u8, amount: u8) -> Rgba {
     let by = u16::from(amount);
     let scale = |v: u8| (u16::from(v) * by / 255) as u8;
-    let f = |v: u8| match how & 0xF {
-        1 => scale(v),
-        2 => 255 - scale(255 - v),
-        3 => v.saturating_add(amount),
-        4 => v.saturating_sub(amount),
-        5 => amount.saturating_sub(v),
-        _ => v,
+    let c = if how & 0x80 != 0 {
+        let grey = ((u32::from(c.r) * 77 + u32::from(c.g) * 150 + u32::from(c.b) * 29) >> 8) as u8;
+        Rgba::rgb(grey, grey, grey)
+    } else {
+        c
+    };
+    let f = |v: u8| {
+        let v = match how & 0xF {
+            1 => scale(v),
+            2 => 255 - scale(255 - v),
+            3 => v.saturating_add(amount),
+            4 => v.saturating_sub(amount),
+            5 => amount.saturating_sub(v),
+            _ => v,
+        };
+        v ^ if how & 0x40 != 0 { 0x80 } else { 0 } ^ if how & 0x20 != 0 { 0xFF } else { 0 }
     };
     Rgba::rgb(f(c.r), f(c.g), f(c.b))
 }
+
+/// Most characters of a font's name: every run has a copy of it.
+const MAX_FONT_NAME: usize = 255;
 
 /// Turn a WordArt shape (its text is a property, and its fill and line are the letters') into a
 /// box whose text is shaped to fill it.
@@ -1084,7 +1127,7 @@ fn word_art(s: &mut Shape, shape_type: u16, text: &str, props: &Props) {
     let fill = s.fill.replace(Fill::None);
     let line = s.line.replace(Line { fill: Some(Fill::None), ..Default::default() });
     let run = RunProps {
-        font: props.string(prop::WORD_ART_FONT),
+        font: props.string(prop::WORD_ART_FONT).filter(|f| f.len() <= MAX_FONT_NAME),
         size: Some(props.fixed(prop::WORD_ART_SIZE).filter(|v| (1.0..=4000.0).contains(v)).unwrap_or(36.0)),
         bold: Some(props.flag(prop::WORD_ART_BOOLS, 5).unwrap_or(false)),
         italic: Some(props.flag(prop::WORD_ART_BOOLS, 4).unwrap_or(false)),

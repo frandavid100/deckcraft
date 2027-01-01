@@ -387,10 +387,9 @@ impl StyleSheet {
         }
         if let Some(m) = master {
             // Text in no placeholder is styled for the whole document. A master's own style for it is
-            // not what the text on its slides has.
-            let document_wide = |r: &Rec| u32::from(r.instance) == ty::OTHER && s.types.get(ty::OTHER as usize).is_some_and(Option::is_some);
-            let styles: Vec<Rec> = m.children_of(rt::TEXT_MASTER_STYLE).filter(|r| !document_wide(r)).collect();
-            for r in styles {
+            // not what the text on its slides has, unless the document has none that can be read.
+            let document_wide = s.types.get(ty::OTHER as usize).and_then(Option::as_ref).is_some_and(|st| !st.levels.is_empty());
+            for r in m.children_of(rt::TEXT_MASTER_STYLE).filter(|r| !document_wide || u32::from(r.instance) != ty::OTHER) {
                 if let Some(slot) = s.types.get_mut(usize::from(r.instance)) {
                     *slot = Some(read_master_style(&r));
                 }
@@ -443,6 +442,8 @@ pub struct TextBlock {
     /// Ruler overrides per level: (left margin, indent) in master units.
     pub ruler: [(Option<u16>, Option<u16>); 5],
     pub fields: Vec<(u32, FieldKind)>,
+    /// Where the footer a slide gives goes in a master's text.
+    pub footers: Vec<u32>,
     /// An `OutlineTextRefAtom`: the text is the n-th outline block of the slide list entry.
     pub outline_ref: Option<u32>,
     /// The slide list's outline block this text was read from.
@@ -482,6 +483,7 @@ pub fn read_block<'a>(records: impl Iterator<Item = Rec<'a>>) -> Option<TextBloc
                 }
             }
             rt::OUTLINE_TEXT_REF => b.outline_ref = r.u32(0),
+            rt::FOOTER_MC => b.footers.extend(r.u32(0)),
             rt::SLIDE_NUMBER_MC => b.fields.extend(r.u32(0).map(|p| (p, FieldKind::SlideNumber))),
             rt::DATETIME_MC | rt::GENERIC_DATE_MC => b.fields.extend(r.u32(0).map(|p| (p, FieldKind::DateTime))),
             _ => {}
@@ -518,12 +520,18 @@ fn read_style_runs(r: &Rec, total: u32, b: &mut TextBlock) {
     }
 }
 
-/// A margin or indent in master units. One past the seven inches a file may ask for is damage, and
-/// would push the text off its box.
+/// The widest margin taken for one, in master units: half the widest slide there can be. Files have
+/// what was in memory in the levels nobody set, from 20,000 up.
+const WIDEST_MARGIN: u16 = 16_128;
+
+/// A margin or indent in master units. One below zero or too wide is damage, and would push the text
+/// off its box.
 fn margin(v: u16) -> Option<u16> {
-    (v <= 4032).then_some(v)
+    (v <= WIDEST_MARGIN).then_some(v)
 }
 
+/// The margins of a ruler. A level with one of its two damaged has none: the other can't be trusted
+/// then. That says nothing of the other levels.
 fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
     let mut out = [(None, None); 5];
     let mut c = Cursor::new(r.data);
@@ -540,13 +548,14 @@ fn read_ruler(r: &Rec) -> [(Option<u16>, Option<u16>); 5] {
     for (l, slot) in out.iter_mut().enumerate() {
         let l = l as u32;
         if bit(m, 3 + l) {
-            slot.0 = c.u16().and_then(margin);
+            slot.0 = c.u16();
         }
         if bit(m, 8 + l) {
-            slot.1 = c.u16().and_then(margin);
+            slot.1 = c.u16();
         }
     }
-    out
+    let sound = |v: Option<u16>| v.is_none_or(|v| margin(v).is_some());
+    out.map(|(left, indent)| if sound(left) && sound(indent) { (left, indent) } else { (None, None) })
 }
 
 #[cfg(test)]

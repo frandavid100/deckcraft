@@ -56,6 +56,7 @@ pub mod rt {
     pub const CURRENT_USER: u16 = 0x0FF6;
     pub const DATETIME_MC: u16 = 0x0FF7;
     pub const GENERIC_DATE_MC: u16 = 0x0FF8;
+    pub const FOOTER_MC: u16 = 0x0FFA;
     pub const PLACEHOLDER_ATOM: u16 = 0x0BC3;
     pub const PERSIST_DIRECTORY: u16 = 0x1772;
     pub const CRYPT_SESSION: u16 = 0x2F14;
@@ -122,7 +123,7 @@ pub fn ex_links(document: &Rec) -> HashMap<u32, ExLink> {
 }
 
 /// A click on something, or the pointer over it (`InteractiveInfoAtom`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Interaction {
     pub hover: bool,
     /// `InteractiveInfoActionEnum`.
@@ -131,12 +132,16 @@ pub struct Interaction {
     pub jump: u8,
     /// The link's id in [`ex_links`].
     pub link: u32,
+    /// The program it runs (`MacroNameAtom`).
+    pub name: String,
 }
 
 /// The interaction of an `InteractiveInfo` container.
 pub fn interaction(r: &Rec) -> Option<Interaction> {
     let a = r.child(rt::INTERACTIVE_INFO_ATOM)?;
-    Some(Interaction { hover: r.instance == 1, link: a.u32(4)?, action: a.u8(8)?, jump: a.u8(10)? })
+    let name = r.children_of(rt::CSTRING).find(|c| c.instance == 2);
+    let name = name.map(|c| String::from_utf16_lossy(&cstring_units(c.data).collect::<Vec<u16>>())).unwrap_or_default();
+    Some(Interaction { hover: r.instance == 1, link: a.u32(4)?, action: a.u8(8)?, jump: a.u8(10)?, name })
 }
 
 /// The parsed structure of a `.ppt`.

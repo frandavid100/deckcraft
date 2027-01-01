@@ -2369,6 +2369,28 @@ fn drawing_a_line_between_shapes_glues_it() {
     assert!((p0.x - 200.0).abs() < 1e-6 && (p1.x - 400.0).abs() < 1e-6, "{p0:?} {p1:?}");
 }
 
+/// A line with text dropped on a shape stays a line: as a connector, a .pptx file would lose the text.
+#[test]
+fn a_line_with_text_dropped_on_a_shape_keeps_it_when_saved() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 100, 100, 100]})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "line", "rect": [100, 300, 150, 50]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id})).unwrap();
+    s.execute("text.insert", &json!({"text": "On the line"})).unwrap();
+    s.execute("text.exit", &json!({})).unwrap();
+    let ev = |kind, x: f64, y: f64| tools::PointerEvent { kind, x, y, mods: Default::default(), tol: 4.0, pressure: None };
+    let (_, end) = line_ends(&s, id);
+    s.pointer(ev(tools::PointerKind::Down, end.x, end.y)).unwrap();
+    for (x, y) in [(320.0, 250.0), (399.0, 151.0)] {
+        s.pointer(ev(tools::PointerKind::Drag, x, y)).unwrap();
+    }
+    s.pointer(ev(tools::PointerKind::Up, 399.0, 151.0)).unwrap();
+    assert!((line_ends(&s, id).1.x - 400.0).abs() < 2.0, "it was dragged");
+    let bytes = cmd::file::save_bytes(&s.doc().unwrap().doc, "pptx").unwrap();
+    let back = cmd::file::loaded_file("a.pptx", &bytes).unwrap().doc;
+    assert!(back.slides.iter().flat_map(|x| &x.shapes).any(|x| x.text.as_ref().is_some_and(|t| t.text() == "On the line")));
+}
+
 #[test]
 fn freeform_tools_and_command() {
     let mut s = session();
