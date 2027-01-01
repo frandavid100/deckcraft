@@ -2,12 +2,14 @@
 //! (`AnimationInfoAtom`). It is written as the tree of time nodes that the later formats have for
 //! the same effects, where each one lasts half a second unless it is one of the slow ones.
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use deckcraft_model::{KeptTiming, ShapeId};
 
 use crate::record::Rec;
-use crate::timing::{Drawn, attr, tree_xml};
+use crate::sound::Added;
+use crate::timing::{Drawn, Sounds, attr, tree_xml};
 
 /// The effect of a shape, as its file has it.
 #[derive(Clone, Copy, Debug)]
@@ -15,6 +17,7 @@ pub struct Effect {
     /// The colour the shape takes afterwards: red, green, blue and the place in the scheme.
     dim: [u8; 4],
     flags: u32,
+    sound: u32,
     delay: u32,
     order: i16,
     build: u8,
@@ -30,6 +33,7 @@ impl Effect {
         let e = Effect {
             dim: [byte(0)?, byte(1)?, byte(2)?, byte(3)?],
             flags: atom.u32(4)?,
+            sound: atom.u32(8)?,
             delay: atom.u32(12)?,
             order: atom.i16(16)?,
             build: byte(20)?,
@@ -38,8 +42,7 @@ impl Effect {
             after: byte(23)?,
             by: byte(24)?,
         };
-        // A shape can keep the settings of an effect that was taken away.
-        (e.build != 0).then_some(e)
+        Some(e)
     }
 
     fn flag(&self, at: u32) -> bool {
@@ -52,6 +55,16 @@ impl Effect {
 
     fn automatic(&self) -> bool {
         self.flag(1)
+    }
+
+    /// Does it do anything? A shape can keep the settings of an effect that was taken away.
+    pub fn plays(&self) -> bool {
+        self.build != 0
+    }
+
+    /// Does the clip that the shape is play by itself?
+    pub fn starts_clip(&self) -> bool {
+        self.automatic() && self.flag(4)
     }
 
     fn background(&self) -> bool {
@@ -163,10 +176,10 @@ fn from_side(x: u8, y: u8) -> [&'static str; 2] {
 }
 
 /// The tree of time nodes for `effects`, each on the shape that `drawn` has by the same id.
-pub fn timing(effects: &[(u32, Effect, Drawn)]) -> Option<KeptTiming> {
+pub fn timing(effects: &[(u32, Effect, Drawn)], sounds: &HashMap<u32, Added>) -> Option<KeptTiming> {
     let mut list: Vec<&(u32, Effect, Drawn)> = effects.iter().collect();
     list.sort_by_key(|(_, e, _)| e.order);
-    let mut t = Writer { next: 3, clicks: vec![], builds: String::new() };
+    let mut t = Writer { next: 3, clicks: vec![], builds: String::new(), sounds: Sounds::new(sounds) };
     list.iter().for_each(|(spid, e, drawn)| t.shape(*spid, e, drawn));
     if t.clicks.is_empty() {
         return None;
@@ -191,7 +204,7 @@ pub fn timing(effects: &[(u32, Effect, Drawn)]) -> Option<KeptTiming> {
     );
     let mut shapes: Vec<(u32, ShapeId)> = list.iter().map(|(spid, _, d)| (*spid, d.id)).collect();
     shapes.sort_unstable_by_key(|s| s.0);
-    Some(KeptTiming { xml: tree_xml(&tree, &t.builds), shapes, media: vec![] })
+    Some(KeptTiming { xml: tree_xml(&tree, &t.builds), shapes, media: t.sounds.used })
 }
 
 /// What one click starts.
@@ -203,7 +216,8 @@ struct Click {
     end: u32,
 }
 
-struct Writer {
+struct Writer<'d> {
+    sounds: Sounds<'d>,
     /// The id of the next time node; the first two are the whole slide and its main sequence.
     next: u32,
     clicks: Vec<Click>,
@@ -213,7 +227,7 @@ struct Writer {
 /// Most steps that one slide's effects are taken apart into.
 const MAX_STEPS: u32 = 100_000;
 
-impl Writer {
+impl Writer<'_> {
     fn shape(&mut self, spid: u32, e: &Effect, drawn: &Drawn) {
         let whole = || vec![vec![String::new()]];
         let steps = match e.level() {
@@ -276,7 +290,8 @@ impl Writer {
                 _ => String::new(),
             };
             let children = self.does(&does, time, &target);
-            let after = self.after(e, effect, &target);
+            let (sound, after) = (if n == 0 { self.sound(e, effect) } else { String::new() }, self.after(e, effect, &target));
+            let after = if sound.is_empty() && after.is_empty() { after } else { format!("<p:subTnLst>{sound}{after}</p:subTnLst>") };
             let group = if drawn.has_text() { r#" grpId="0""# } else { "" };
             let _ = write!(
                 all,
@@ -393,6 +408,15 @@ impl Writer {
             _ => return String::new(),
         };
         self.next += 1;
-        format!("<p:subTnLst>{what}</p:subTnLst>")
+        what
+    }
+
+    /// The sound that starts with the effect `effect`.
+    fn sound(&mut self, e: &Effect, effect: u32) -> String {
+        let Some(target) = e.flag(2).then(|| self.sounds.target(e.sound)).flatten() else { return String::new() };
+        format!(
+            r#"<p:audio><p:cMediaNode><p:cTn id="{}" display="0" masterRel="sameClick"><p:stCondLst><p:cond evt="begin" delay="0"><p:tn val="{effect}"/></p:cond></p:stCondLst><p:endCondLst><p:cond evt="onStopAudio" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:endCondLst></p:cTn><p:tgtEl>{target}</p:tgtEl></p:cMediaNode></p:audio>"#,
+            self.id()
+        )
     }
 }

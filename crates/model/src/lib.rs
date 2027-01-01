@@ -1223,6 +1223,16 @@ impl Presentation {
         self.media.push(MediaItem { id, name: name.into(), content_type: content_type.into(), data: Arc::new(data), link: None });
         Some(id)
     }
+    /// A video or a sound that stays in the file at `link`, the same one each time.
+    pub fn link_media(&mut self, link: &str) -> Option<MediaId> {
+        if let Some(m) = self.media.iter().find(|m| m.link.as_deref() == Some(link)) {
+            return Some(m.id);
+        }
+        let id = MediaId(self.alloc_id()?);
+        let name = link.rsplit(['/', '\\']).next().unwrap_or(link).to_string();
+        self.media.push(MediaItem { id, name, link: Some(link.into()), ..Default::default() });
+        Some(id)
+    }
     /// Section index containing a slide (by position), when sections exist.
     pub fn section_of(&self, slide: SlideId) -> Option<usize> {
         self.sections.iter().position(|s| s.slides.contains(&slide))

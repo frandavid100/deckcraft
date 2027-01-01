@@ -59,6 +59,17 @@ pub mod rt {
     pub const EX_OLE_OBJ_ATOM: u16 = 0x0FC3;
     pub const EX_OLE_EMBED: u16 = 0x0FCC;
     pub const EX_OLE_OBJ_STG: u16 = 0x1011;
+    pub const SOUNDS: u16 = 0x07E4;
+    pub const SOUND: u16 = 0x07E6;
+    pub const SOUND_DATA: u16 = 0x07E7;
+    pub const EX_MEDIA_ATOM: u16 = 0x1004;
+    pub const EX_VIDEO: u16 = 0x1005;
+    pub const EX_AVI_MOVIE: u16 = 0x1006;
+    pub const EX_MCI_MOVIE: u16 = 0x1007;
+    pub const EX_MIDI: u16 = 0x100D;
+    pub const EX_WAV_EMBEDDED: u16 = 0x100F;
+    pub const EX_WAV_LINK: u16 = 0x1010;
+    pub const EX_WAV_EMBEDDED_ATOM: u16 = 0x1013;
     pub const ANIMATION_INFO: u16 = 0x1014;
     pub const ANIMATION_INFO_ATOM: u16 = 0x0FF1;
     pub const EX_HYPERLINK_ATOM: u16 = 0x0FD3;
@@ -144,6 +155,9 @@ pub fn ex_links(document: &Rec) -> HashMap<u32, ExLink> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Interaction {
     pub hover: bool,
+    /// The sound it plays, by its id, or 0.
+    pub sound: u32,
+    pub stop_sound: bool,
     /// `InteractiveInfoActionEnum`.
     pub action: u8,
     /// `InteractiveInfoJumpEnum`.
@@ -159,7 +173,15 @@ pub fn interaction(r: &Rec) -> Option<Interaction> {
     let a = r.child(rt::INTERACTIVE_INFO_ATOM)?;
     let name = r.children_of(rt::CSTRING).find(|c| c.instance == 2);
     let name = name.map(|c| String::from_utf16_lossy(&cstring_units(c.data).collect::<Vec<u16>>())).unwrap_or_default();
-    Some(Interaction { hover: r.instance == 1, link: a.u32(4)?, action: a.u8(8)?, jump: a.u8(10)?, name })
+    Some(Interaction {
+        hover: r.instance == 1,
+        sound: a.u32(0)?,
+        stop_sound: a.u8(11)? & 2 != 0,
+        link: a.u32(4)?,
+        action: a.u8(8)?,
+        jump: a.u8(10)?,
+        name,
+    })
 }
 
 /// The parsed structure of a `.ppt`.

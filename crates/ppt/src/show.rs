@@ -8,16 +8,20 @@ use deckcraft_model::{CustomShow, ShowSettings, SlideId, Transition};
 
 use crate::doc::{cstring, rt};
 use crate::record::Rec;
+use crate::sound::Added;
 
 /// A slide's transition and its automatic timing (`SlideShowSlideInfoAtom`), if it has either.
-pub fn transition(slide: &Rec) -> Option<Transition> {
+pub fn transition(slide: &Rec, sounds: &HashMap<u32, Added>) -> Option<Transition> {
     let info = slide.child(rt::SLIDE_SHOW_SLIDE_INFO)?;
     let flags = info.u16(10)?;
     // fManualAdvance and fAutoAdvance.
     let on_click = flags & 0x1 != 0;
     let after = (flags & 0x400 != 0).then(|| info.u32(0)).flatten().filter(|&ms| ms <= MAX_TIME);
     let (kind, option) = effect(info.u8(9)?, info.u8(8)?);
-    if kind == "none" && on_click && after.is_none() {
+    // fSound, fLoopSound and fStopSound.
+    let sound = (flags & 0x10 != 0).then(|| info.u32(4)).flatten().and_then(|id| sounds.get(&id)).map(|s| s.0);
+    let stop_sound = flags & 0x100 != 0;
+    if kind == "none" && on_click && after.is_none() && sound.is_none() && !stop_sound {
         return None;
     }
     let usual = TRANSITIONS.iter().find(|t| t.0 == kind).map_or(1000, |t| t.3);
@@ -33,6 +37,9 @@ pub fn transition(slide: &Rec) -> Option<Transition> {
         duration_ms,
         advance_on_click: on_click,
         advance_after_ms: after,
+        sound,
+        sound_loop: sound.is_some() && flags & 0x40 != 0,
+        stop_sound,
         ..Default::default()
     })
 }

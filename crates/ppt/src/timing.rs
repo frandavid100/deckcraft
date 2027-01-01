@@ -5,11 +5,12 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use deckcraft_model::{KeptTiming, ShapeId};
+use deckcraft_model::{KeptTiming, MediaId, ShapeId};
 
 use crate::cfb::u32_at;
 use crate::doc::{binary_tag, cstring};
 use crate::record::{MAX_DEPTH, Rec};
+use crate::sound::Added;
 
 mod kind {
     pub const CONDITION: u16 = 0xF125;
@@ -55,12 +56,35 @@ pub struct Drawn {
     pub id: ShapeId,
     /// The paragraphs of its text: where each ends, in characters and with its mark, and its level.
     pub paragraphs: Vec<(u32, u8)>,
+    /// It is a video or a sound.
+    pub clip: bool,
 }
 
+/// How a clip plays, as its node says.
+#[derive(Clone, Copy, Debug)]
+pub struct Plays {
+    pub volume: f64,
+    pub full_screen: bool,
+    pub hides: bool,
+    pub repeats: bool,
+    pub rewinds: bool,
+    pub goes_on: bool,
+}
+
+/// What plays, and how the clips among it do.
+pub type Played = (Option<KeptTiming>, Vec<(ShapeId, Plays)>);
+
 /// The tree of `slide` (or of a master), whose shapes `drawn` gives by their ids in the file.
-pub fn timing(slide: &Rec, drawn: &HashMap<u32, Drawn>) -> Option<KeptTiming> {
-    let found: Vec<Rec> = binary_tag(slide, "___PPT10")?.filter(|r| matches!(r.kind, kind::NODE | kind::BUILDS)).collect();
-    let mut t = Tree { drawn, next: 1, next_sub: found.iter().map(|r| nodes(r, 0)).fold(1, u32::saturating_add), effects: 0 };
+pub fn timing(slide: &Rec, drawn: &HashMap<u32, Drawn>, sounds: &HashMap<u32, Added>) -> Played {
+    let found: Vec<Rec> = binary_tag(slide, "___PPT10").into_iter().flatten().filter(|r| matches!(r.kind, kind::NODE | kind::BUILDS)).collect();
+    let mut t = Tree {
+        drawn,
+        next: 1,
+        next_sub: found.iter().map(|r| nodes(r, 0)).fold(1, u32::saturating_add),
+        effects: 0,
+        sounds: Sounds::new(sounds),
+        clips: vec![],
+    };
     let mut list = String::new();
     let mut builds = String::new();
     for r in found {
@@ -71,11 +95,11 @@ pub fn timing(slide: &Rec, drawn: &HashMap<u32, Drawn>) -> Option<KeptTiming> {
         }
     }
     if t.effects == 0 || list.is_empty() {
-        return None;
+        return (None, t.clips);
     }
     let mut shapes: Vec<(u32, ShapeId)> = drawn.iter().map(|(spid, d)| (*spid, d.id)).collect();
     shapes.sort_unstable_by_key(|s| s.0);
-    Some(KeptTiming { xml: tree_xml(&list, &builds), shapes, media: vec![] })
+    (Some(KeptTiming { xml: tree_xml(&list, &builds), shapes, media: t.sounds.used }), t.clips)
 }
 
 /// Does `slide` have such a tree? Then its shapes may still say what plays as PowerPoint 97 reads
@@ -109,6 +133,30 @@ struct Tree<'d> {
     /// The same for the subordinate nodes, which are not counted: they come after all others.
     next_sub: u32,
     effects: usize,
+    sounds: Sounds<'d>,
+    clips: Vec<(ShapeId, Plays)>,
+}
+
+/// The sounds of the file, and those a tree plays.
+pub struct Sounds<'d> {
+    all: &'d HashMap<u32, Added>,
+    pub used: Vec<(String, String, MediaId)>,
+}
+
+impl<'d> Sounds<'d> {
+    pub fn new(all: &'d HashMap<u32, Added>) -> Self {
+        Sounds { all, used: vec![] }
+    }
+
+    /// The target of a node that plays the sound `id`.
+    pub fn target(&mut self, id: u32) -> Option<String> {
+        let (media, name) = self.all.get(&id)?;
+        let link = format!("rId{id}");
+        if !self.used.iter().any(|u| u.0 == link) {
+            self.used.push((link.clone(), "audio".into(), *media));
+        }
+        Some(format!(r#"<p:sndTgt r:embed="{link}" name="{}"/>"#, escaped(name)))
+    }
 }
 
 impl Tree<'_> {
@@ -201,10 +249,44 @@ impl Tree<'_> {
                 let (before, after) = (self.conditions(r, 4, "prevCondLst"), self.conditions(r, 3, "nextCondLst"));
                 Some(format!("{s}>{a}{before}{after}</p:seq>"))
             }
-            // What plays a sound or a clip stays out: the clips themselves are not read.
             3 => r.children().find_map(|b| self.behavior(&b, &a)),
+            4 => self.media(r, &props, &a),
             _ => None,
         }
+    }
+
+    /// A node that plays a sound of the file or the clip of a shape, on the time node `node`.
+    fn media(&mut self, r: &Rec, props: &Properties, node: &str) -> Option<String> {
+        let target = r.child(kind::TARGET)?;
+        let atom = target.child(kind::SHAPE)?;
+        let mute = props.int(23).is_some_and(|v| v != 0);
+        let volume = f64::from(props.float(22).unwrap_or(0.5)).clamp(0.0, 1.0);
+        let hides = props.int(18).is_some_and(|v| v != 0);
+        let slides = props.int(15).filter(|&n| n > 1);
+        let mut s = format!(r#"<p:cMediaNode vol="{}""#, (volume * 100_000.0).round());
+        attr(&mut s, "mute", mute.then_some("1"));
+        attr(&mut s, "numSld", slides.map(|n| n.to_string()).as_deref());
+        attr(&mut s, "showWhenStopped", hides.then_some("0"));
+        if atom.u32(4) == Some(2) {
+            return Some(format!("<p:audio>{s}>{node}<p:tgtEl>{}</p:tgtEl></p:cMediaNode></p:audio>", self.sounds.target(atom.u32(8)?)?));
+        }
+        let shape = self.drawn.get(&atom.u32(8)?).filter(|d| d.clip)?;
+        let video = atom.u32(0) == Some(4);
+        let full_screen = video && props.int(26).is_some_and(|v| v != 0);
+        let says = |what: &str| node.split('>').next().is_some_and(|a| a.contains(what));
+        self.clips.push((
+            shape.id,
+            Plays {
+                volume: if mute { 0.0 } else { volume },
+                full_screen,
+                hides,
+                repeats: says(r#"repeatCount="indefinite""#),
+                rewinds: says(r#"fill="remove""#),
+                goes_on: slides.is_some(),
+            },
+        ));
+        let (name, full) = (if video { "video" } else { "audio" }, if full_screen { r#" fullScrn="1""# } else { "" });
+        Some(format!("<p:{name}{full}>{s}>{node}<p:tgtEl>{}</p:tgtEl></p:cMediaNode></p:{name}>", self.target(&target)?))
     }
 
     fn conditions(&self, r: &Rec, instance: u16, list: &str) -> String {
@@ -258,6 +340,12 @@ impl Tree<'_> {
             _ => return None,
         };
         Some(format!(r#"<p:spTgt spid="{spid}">{part}</p:spTgt>"#))
+    }
+
+    /// Does the behaviour that `common` is of act on a clip?
+    fn plays(&self, common: &Rec) -> bool {
+        let shape = || common.child(kind::TARGET)?.child(kind::SHAPE)?.u32(8);
+        shape().and_then(|id| self.drawn.get(&id)).is_some_and(|d| d.clip)
     }
 
     /// What the behaviour `r` does, on the time node `node`.
@@ -380,8 +468,8 @@ impl Tree<'_> {
             }
             kind::COMMAND => {
                 let what = atom.u32(4).filter(|_| flags & 1 != 0).unwrap_or(1);
-                // Playing a clip: the clips themselves are not read.
-                if what == 1 {
+                // Playing what was a clip, and here is its picture.
+                if what == 1 && !self.plays(&common) {
                     return None;
                 }
                 let mut s = String::from("<p:cmd");
