@@ -12,6 +12,8 @@ const MAX_INFLATED: usize = 64 << 20;
 /// that inflates, so a small hostile file can't make the import hold more than a `.pptx` could.
 /// It also fits a 32-bit `usize` (wasm32), where a 4 GiB constant wraps to 0.
 const MAX_TOTAL: usize = 2 << 30;
+/// Length of the header of a PICT file, which readers skip.
+const PICT_HEADER: usize = 512;
 // A zero or tiny budget would drop every picture without a word, and the shift above can wrap on
 // a 32-bit target (wasm32) without any error, so the build checks it on every target.
 const _: () = assert!(MAX_TOTAL >= MAX_INFLATED);
@@ -85,18 +87,26 @@ pub fn decode(b: &Rec, limit: usize) -> Option<Picture> {
     let within = |bytes: &'_ [u8], extra: usize| bytes.len().checked_add(extra).is_some_and(|n| n <= limit);
     let bitmap = || b.data.get(uids + 1..).filter(|d| within(d, 0)).map(<[u8]>::to_vec);
     match kind {
-        // EMF, WMF: a metafile header then (usually deflated) data.
-        0xF01A | 0xF01B => {
+        // EMF, WMF, PICT (Macintosh): a metafile header then (usually deflated) data.
+        0xF01A..=0xF01C => {
             let h = b.data.get(uids..uids + 34)?;
             let size = crate::cfb::u32_at(h, 0)? as usize;
             let compressed = *h.get(32)? == 0;
             let body = b.data.get(uids + 34..)?;
-            let data = if compressed {
+            let mut data = if compressed {
                 miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(body, size.min(MAX_INFLATED).min(limit)).ok()?
             } else {
                 body.get(..size.min(body.len())).filter(|d| within(d, 0))?.to_vec()
             };
-            let (ext, content_type) = if kind == 0xF01A { ("emf", "image/x-emf") } else { ("wmf", "image/x-wmf") };
+            let (ext, content_type) = match kind {
+                0xF01A => ("emf", "image/x-emf"),
+                0xF01B => ("wmf", "image/x-wmf"),
+                _ => {
+                    // The blip leaves out the blank header that a PICT file starts with.
+                    data.splice(..0, [0; PICT_HEADER]);
+                    ("pict", "image/pict")
+                }
+            };
             Some(Picture { ext, content_type, data })
         }
         // Bitmaps: a one-byte tag then the file.
@@ -104,7 +114,6 @@ pub fn decode(b: &Rec, limit: usize) -> Option<Picture> {
         0xF01E => Some(Picture { ext: "png", content_type: "image/png", data: bitmap()? }),
         0xF029 => Some(Picture { ext: "tif", content_type: "image/tiff", data: bitmap()? }),
         0xF01F => Some(Picture { ext: "bmp", content_type: "image/bmp", data: dib_to_bmp(b.data.get(uids + 1..).filter(|d| within(d, 14))?)? }),
-        // PICT (Macintosh) has no decoder here.
         _ => None,
     }
     .filter(|p| p.data.len() <= limit)
@@ -229,6 +238,21 @@ mod tests {
             let p = decode_all(&Rec::at(&atom(kind, instance, &body), 0).unwrap()).unwrap();
             assert_eq!((p.ext, p.data.as_slice()), (ext, &file[..]), "{kind:#x}/{instance:#x}");
         }
+    }
+
+    /// A PICT of the old Macintosh can't be drawn, but it stays in the presentation.
+    #[test]
+    fn keeps_a_pict_as_a_file_of_its_own() {
+        let pict = b"\0\0 a small Macintosh picture";
+        let mut blip = vec![0; 16];
+        blip.extend((pict.len() as u32).to_le_bytes());
+        blip.extend([0; 28]);
+        blip.extend([0xFE, 0xFE]);
+        blip.extend(pict);
+        let p = decode_all(&Rec::at(&atom(0xF01C, 0x542, &blip), 0).unwrap()).unwrap();
+        assert_eq!((p.ext, p.content_type), ("pict", "image/pict"));
+        let (header, rest) = p.data.split_at(PICT_HEADER);
+        assert!(header.iter().all(|b| *b == 0) && rest == pict);
     }
 
     /// A metafile stored without compression (compression byte 0xFE) is copied as it is, up to its
