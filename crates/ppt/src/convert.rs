@@ -14,18 +14,19 @@ use deckcraft_model::text::{
     Action, Align, Anchor as TextAnchor, AutoFit, BodyProps, Bullet, Hyperlink, LevelStyle, ListStyle, ParaProps, RunKind, Spacing, TabStop, TextDir,
 };
 use deckcraft_model::{
-    Background, ColorRef, Effects, Fill, Geom, KeptTiming, Layout, LayoutId, LayoutType, Line, MediaId, Paragraph, PhType, Placeholder, Presentation,
-    Run, RunProps, Shape, ShapeId, ShapeKind, Size, Slide, SlideId, TextBody, Theme, Xfrm, defaults,
+    Background, ColorRef, Effects, Fill, Geom, KeptTiming, Layout, LayoutId, LayoutType, Line, MediaClip, MediaId, Paragraph, PhType, Placeholder,
+    Presentation, Run, RunProps, Shape, ShapeId, ShapeKind, Size, Slide, SlideId, TextBody, Theme, Xfrm, defaults,
 };
 
 use crate::doc::{self, Doc, Listed, rt};
 use crate::draw::{self, Props, RawShape, prop};
-use crate::effects;
+use crate::effects::{self, Effect};
 use crate::geom;
 use crate::ole::{self, Object};
 use crate::record::{MAX_DEPTH, Rec};
+use crate::sound::{self, Added, Clip};
 use crate::text::{self, Cf, FieldKind, Pf, StyleSheet, TextBlock, TextColor, ty};
-use crate::timing::{self, Drawn};
+use crate::timing::{self, Drawn, Plays};
 
 /// Master units (576 per inch) per point.
 const MU: f64 = 8.0;
@@ -96,6 +97,9 @@ struct Ctx<'a> {
     /// The objects of other programs by their id, and their storages already added.
     objects: HashMap<u32, Object<'a>>,
     stored: HashMap<u32, Option<MediaId>>,
+    /// The sounds the file holds, and the videos and sounds its shapes play, by their ids.
+    sounds: HashMap<u32, Added>,
+    clips: HashMap<u32, Clip>,
     /// Bytes the storages can still take.
     room: usize,
 }
@@ -124,7 +128,10 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         objects: d.objects.iter().map(|o| (o.id, o.clone())).collect(),
         stored: HashMap::new(),
         room: ole::MAX_OBJECTS,
+        sounds: HashMap::new(),
+        clips: sound::clips(&d.document).into_iter().map(|c| (c.id, c)).collect(),
     };
+    cx.add_sounds(&d.document);
     let environment = d.document.child(rt::ENVIRONMENT);
     if let Some(hf) = doc::headers_footers(&d.document) {
         cx.p.header_footer = deckcraft_model::HeaderFooter {
@@ -198,6 +205,29 @@ fn join(shapes: &mut [Shape], joints: &Joints, depth: usize) {
                 if let Some(&(start, end)) = joints.get(&s.id).filter(|(start, end)| start.or(*end).is_some()) {
                     s.kind = ShapeKind::Connector { start, end };
                 }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Gives the clips among `shapes` the settings of their time nodes.
+fn set_clips(shapes: &mut [Shape], clips: &HashMap<ShapeId, Plays>, depth: usize) {
+    if clips.is_empty() || depth > MAX_DEPTH {
+        return;
+    }
+    for s in shapes {
+        match (&mut s.kind, clips.get(&s.id)) {
+            (ShapeKind::Group { children, .. }, _) => set_clips(children, clips, depth + 1),
+            (ShapeKind::Media(clip), Some(p)) => {
+                clip.volume = p.volume;
+                clip.full_screen = p.full_screen;
+                clip.hide_while_not_playing = p.hides;
+                clip.loop_play = p.repeats;
+                clip.rewind = p.rewinds;
+                clip.play_across_slides = p.goes_on;
+                // What starts it is in the tree.
+                clip.autoplay = false;
             }
             _ => {}
         }
@@ -297,7 +327,7 @@ impl<'a> Ctx<'a> {
                         }
                     }
                     let paragraphs = self.text_block(raw, &scope).map(|b| paragraph_list(&b)).unwrap_or_default();
-                    self.drawn.insert(raw.spid, Drawn { id, paragraphs });
+                    self.drawn.insert(raw.spid, Drawn { id, paragraphs, clip: false });
                 }
                 continue;
             }
@@ -305,7 +335,7 @@ impl<'a> Ctx<'a> {
                 master.shapes.push(s);
             }
         }
-        master.timing = self.timing(&m.rec, &drawing.shapes);
+        master.timing = self.timing(&m.rec, &drawing.shapes, &mut master.shapes);
         master.title_style = self.list_style(&styles, ty::TITLE, &scheme);
         master.body_style = self.list_style(&styles, ty::BODY, &scheme);
         master.other_style = self.list_style(&styles, ty::OTHER, &scheme);
@@ -333,7 +363,7 @@ impl<'a> Ctx<'a> {
             None
         };
         self.drawn.clear();
-        let shapes: Vec<Shape> =
+        let mut shapes: Vec<Shape> =
             drawing.shapes.iter().filter(|r| r.placeholder.is_none_or(|p| p.kind == 0)).filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
         // Its placeholders follow the main master's title layout, with ids of their own.
         let base = self
@@ -354,10 +384,10 @@ impl<'a> Ctx<'a> {
                 && let Some(s) = placeholders.iter().find(|s| s.ph_type().is_some_and(|t| same_family(t, kind)))
             {
                 let paragraphs = self.text_block(raw, &scope).map(|b| paragraph_list(&b)).unwrap_or_default();
-                self.drawn.insert(raw.spid, Drawn { id: s.id, paragraphs });
+                self.drawn.insert(raw.spid, Drawn { id: s.id, paragraphs, clip: false });
             }
         }
-        let timing = self.timing(&m.rec, &drawing.shapes);
+        let timing = self.timing(&m.rec, &drawing.shapes, &mut shapes);
         let Some(master) = self.p.masters.get_mut(parent.index) else { return };
         Arc::make_mut(master).layouts.push(Layout {
             id: LayoutId(id),
@@ -482,6 +512,7 @@ impl<'a> Ctx<'a> {
         let hidden = s.rec.child(rt::SLIDE_SHOW_SLIDE_INFO).and_then(|i| i.u16(10)).is_some_and(|f| f & 0x4 != 0);
         let notes = notes_of.get(&s.slide_id).and_then(|&i| d.notes.get(i)).map(|n| self.notes(n, &styles, scheme)).unwrap_or_default();
         let comments = doc::comments(&s.rec);
+        let timing = self.timing(&s.rec, &drawing.shapes, &mut shapes);
         Some(Slide {
             id,
             layout,
@@ -491,19 +522,23 @@ impl<'a> Ctx<'a> {
             show_master_shapes: atom.follow_master_objects,
             notes,
             comments,
-            transition: crate::show::transition(&s.rec),
-            timing: self.timing(&s.rec, &drawing.shapes),
+            transition: crate::show::transition(&s.rec, &self.sounds),
+            timing,
             ..Default::default()
         })
     }
 
     /// What plays on the drawing just converted, whose top shapes are `shapes`.
-    fn timing(&self, container: &Rec, shapes: &[RawShape]) -> Option<KeptTiming> {
+    /// The clips among `made`, what they became, get the settings that it has for them.
+    fn timing(&self, container: &Rec, shapes: &[RawShape], made: &mut [Shape]) -> Option<KeptTiming> {
         if timing::has_tree(container) {
-            return timing::timing(container, &self.drawn);
+            let (timing, clips) = timing::timing(container, &self.drawn, &self.sounds);
+            set_clips(made, &clips.into_iter().collect(), 0);
+            return timing;
         }
-        let effects: Vec<_> = shapes.iter().filter_map(|r| Some((r.spid, r.effect?, self.drawn.get(&r.spid)?.clone()))).collect();
-        effects::timing(&effects)
+        let effects: Vec<_> =
+            shapes.iter().filter_map(|r| Some((r.spid, r.effect.filter(Effect::plays)?, self.drawn.get(&r.spid)?.clone()))).collect();
+        effects::timing(&effects, &self.sounds)
     }
 
     /// What each connector of the drawing just converted is joined to.
@@ -626,7 +661,7 @@ impl<'a> Ctx<'a> {
             let slot = if i.hover { &mut s.hover } else { &mut s.click };
             *slot = slot.take().or(link);
         }
-        self.drawn.insert(raw.spid, Drawn { id: s.id, paragraphs: vec![] });
+        self.drawn.insert(raw.spid, Drawn { id: s.id, paragraphs: vec![], clip: false });
         if raw.is_group {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
@@ -675,14 +710,20 @@ impl<'a> Ctx<'a> {
             s.effects = Some(Effects { outer_shadow: Some(shadow), ..Default::default() });
         }
         if let Some(block) = self.text_block(raw, scope) {
-            self.drawn.insert(raw.spid, Drawn { id: s.id, paragraphs: paragraph_list(&block) });
+            self.drawn.insert(raw.spid, Drawn { id: s.id, paragraphs: paragraph_list(&block), clip: false });
             s.text = Some(self.text_body(&block, scope, &props, raw.flip_v));
         } else if ph.is_some() {
             // An empty placeholder draws nothing (its prompt shows only while editing).
             s.text = Some(TextBody::default());
         }
         if let Some(id) = raw.object {
+            self.clip(&mut s, id, raw);
             self.embed(&mut s, id);
+        }
+        // What played a clip that a presentation can't have here.
+        if !matches!(s.kind, ShapeKind::Media(_)) {
+            let plays = |l: &mut Hyperlink| l.action == Action::PlayMedia;
+            (_, _) = (s.click.take_if(plays), s.hover.take_if(plays));
         }
         // fGtext: the property is the shape's text, and not one it had once.
         if let Some(text) = props
@@ -692,6 +733,46 @@ impl<'a> Ctx<'a> {
             word_art(&mut s, raw.shape_type, &text, &props);
         }
         Some(s)
+    }
+
+    fn add_sounds(&mut self, document: &Rec) {
+        let mut room = sound::MAX_SOUNDS;
+        for s in sound::sounds(document) {
+            let Some(left) = room.checked_sub(s.data.len()) else { continue };
+            if let Some(media) = self.p.add_media(&s.name, "audio/wav", s.data.to_vec()) {
+                room = left;
+                self.sounds.entry(s.id).or_insert((media, s.name));
+            }
+        }
+    }
+
+    /// Makes `s` the clip `id`, if that is one and not the object of another program.
+    fn clip(&mut self, s: &mut Shape, id: u32, raw: &RawShape) {
+        let Some(clip) = self.clips.get(&id) else { return };
+        let (poster, crop) = match &s.kind {
+            ShapeKind::Picture { fill } => (Some(fill.media), fill.crop),
+            _ => return,
+        };
+        let media = match &clip.from {
+            sound::From::Sound(id) => self.sounds.get(id).map(|s| s.0),
+            sound::From::File(at) => self.p.link_media(at),
+        };
+        let Some(media) = media else { return };
+        let starts = raw.effect.is_some_and(|e| e.starts_clip());
+        s.kind = ShapeKind::Media(MediaClip {
+            media,
+            video: clip.video,
+            poster,
+            crop,
+            volume: 1.0,
+            autoplay: starts,
+            loop_play: clip.repeats,
+            rewind: clip.rewinds,
+            ..Default::default()
+        });
+        if let Some(d) = self.drawn.get_mut(&raw.spid) {
+            d.clip = true;
+        }
     }
 
     /// Puts the object `id` behind the picture that `s` is of it.
@@ -745,7 +826,10 @@ impl<'a> Ctx<'a> {
     /// this can't say (an OLE verb, a custom show).
     fn hyperlink(&self, i: &doc::Interaction) -> Option<Hyperlink> {
         let link = self.links.get(&i.link);
+        let sound = self.sounds.get(&i.sound).map(|s| s.0);
         let action = match i.action {
+            0 if sound.is_some() || i.stop_sound => Action::NoAction,
+            6 => Action::PlayMedia,
             // InteractiveInfoActionEnum: a program, a jump, a hyperlink.
             2 => Action::Program { path: Some(i.name.clone()).filter(|t| !t.is_empty())? },
             3 => match i.jump {
@@ -773,8 +857,8 @@ impl<'a> Ctx<'a> {
             action,
             tooltip: String::new(),
             highlight_click: false,
-            sound: None,
-            stop_sound: false,
+            sound,
+            stop_sound: i.stop_sound,
             zoom_return: None,
             text_color: Some(false),
         })
