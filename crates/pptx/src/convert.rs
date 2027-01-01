@@ -2032,6 +2032,11 @@ fn timing_to(t: &deckcraft_model::KeptTiming) -> craft_pptx::KeptTiming {
     }
 }
 
+pub fn animations(t: &deckcraft_model::KeptTiming, shapes: &[deckcraft_model::Shape]) -> Vec<dm_anim::Animation> {
+    let shapes: Vec<_> = shapes.iter().map(shape_to).collect();
+    craft_pptx::animations(&timing_to(t), &shapes).into_iter().map(animation_from).collect()
+}
+
 fn timing_from(t: craft_pptx::KeptTiming) -> deckcraft_model::KeptTiming {
     deckcraft_model::KeptTiming {
         xml: t.xml,

@@ -682,6 +682,11 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
     slide.animations = folded;
 }
 
+/// What `timing` plays on `shapes`, as a `.pptx` with that tree is read: for what was made elsewhere.
+pub fn animations(timing: &deckcraft_model::KeptTiming, shapes: &[Shape]) -> Vec<deckcraft_model::Animation> {
+    convert::animations(timing, shapes)
+}
+
 /// Read a `.pptx` / `.potx` / `.ppsx` package.
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;

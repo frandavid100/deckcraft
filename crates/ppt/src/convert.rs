@@ -14,16 +14,18 @@ use deckcraft_model::text::{
     Action, Align, Anchor as TextAnchor, AutoFit, BodyProps, Bullet, Hyperlink, LevelStyle, ListStyle, ParaProps, RunKind, Spacing, TabStop, TextDir,
 };
 use deckcraft_model::{
-    Background, ColorRef, Effects, Fill, Geom, Layout, LayoutId, LayoutType, Line, MediaId, Paragraph, PhType, Placeholder, Presentation, Run,
-    RunProps, Shape, ShapeId, ShapeKind, Size, Slide, SlideId, TextBody, Theme, Xfrm, defaults,
+    Background, ColorRef, Effects, Fill, Geom, KeptTiming, Layout, LayoutId, LayoutType, Line, MediaId, Paragraph, PhType, Placeholder, Presentation,
+    Run, RunProps, Shape, ShapeId, ShapeKind, Size, Slide, SlideId, TextBody, Theme, Xfrm, defaults,
 };
 
 use crate::doc::{self, Doc, Listed, rt};
 use crate::draw::{self, Props, RawShape, prop};
+use crate::effects;
 use crate::geom;
 use crate::ole::{self, Object};
 use crate::record::{MAX_DEPTH, Rec};
 use crate::text::{self, Cf, FieldKind, Pf, StyleSheet, TextBlock, TextColor, ty};
+use crate::timing::{self, Drawn};
 
 /// Master units (576 per inch) per point.
 const MU: f64 = 8.0;
@@ -90,7 +92,7 @@ struct Ctx<'a> {
     /// this master's shape.
     master_props: HashMap<(u32, u32), Props<'a>>,
     /// The shapes of the drawing being converted, by the id they have in the file.
-    drawn: HashMap<u32, ShapeId>,
+    drawn: HashMap<u32, Drawn>,
     /// The objects of other programs by their id, and their storages already added.
     objects: HashMap<u32, Object<'a>>,
     stored: HashMap<u32, Option<MediaId>>,
@@ -202,6 +204,24 @@ fn join(shapes: &mut [Shape], joints: &Joints, depth: usize) {
     }
 }
 
+/// Where each paragraph of `block` ends, its mark included, and its level.
+fn paragraph_list(block: &TextBlock) -> Vec<(u32, u8)> {
+    let marks = block.chars.iter().zip(1..).filter(|(c, _)| **c == 0x0D).map(|(_, end)| end);
+    let mut runs = block.para_runs.iter();
+    let (mut covered, mut level) = (0u32, 0);
+    marks
+        .chain([block.chars.len() as u32 + 1])
+        .map(|end| {
+            while covered < end {
+                let Some(run) = runs.next() else { break };
+                covered = covered.saturating_add(run.0);
+                level = run.1;
+            }
+            (end, level)
+        })
+        .collect()
+}
+
 /// A converted master: where it went and what its slides inherit.
 #[derive(Clone)]
 struct MasterInfo<'a> {
@@ -235,6 +255,7 @@ impl<'a> Ctx<'a> {
         let scope = Scope { scheme, styles: &styles, outline: &m.outline, numbering: &[], master: true, masters: ids };
         master.background = drawing.background.as_ref().and_then(|b| self.background(b, &scope));
         let mut footer = vec![];
+        self.drawn.clear();
         for raw in &drawing.shapes {
             if let Some(ph) = raw.placeholder.filter(|p| p.kind != 0) {
                 if ph_type(ph.kind) == Some(PhType::Footer)
@@ -247,6 +268,7 @@ impl<'a> Ctx<'a> {
                     && let Some(s) = master.shapes.iter_mut().find(|s| s.ph_type().is_some_and(|t| same_family(t, kind)))
                 {
                     s.xfrm = Some(x);
+                    let id = s.id;
                     // The footer row sits in the same place on every layout, with the master's look:
                     // its first paragraph's alignment and its first run's size and colour.
                     if matches!(kind, PhType::Date | PhType::Footer | PhType::SlideNum) {
@@ -274,6 +296,8 @@ impl<'a> Ctx<'a> {
                             }
                         }
                     }
+                    let paragraphs = self.text_block(raw, &scope).map(|b| paragraph_list(&b)).unwrap_or_default();
+                    self.drawn.insert(raw.spid, Drawn { id, paragraphs });
                 }
                 continue;
             }
@@ -281,6 +305,7 @@ impl<'a> Ctx<'a> {
                 master.shapes.push(s);
             }
         }
+        master.timing = self.timing(&m.rec, &drawing.shapes);
         master.title_style = self.list_style(&styles, ty::TITLE, &scheme);
         master.body_style = self.list_style(&styles, ty::BODY, &scheme);
         master.other_style = self.list_style(&styles, ty::OTHER, &scheme);
@@ -307,6 +332,7 @@ impl<'a> Ctx<'a> {
         } else {
             None
         };
+        self.drawn.clear();
         let shapes: Vec<Shape> =
             drawing.shapes.iter().filter(|r| r.placeholder.is_none_or(|p| p.kind == 0)).filter_map(|r| self.shape(r, &scope, 0, TOP)).collect();
         // Its placeholders follow the main master's title layout, with ids of their own.
@@ -323,10 +349,20 @@ impl<'a> Ctx<'a> {
             s.id = ShapeId(id);
             placeholders.push(s);
         }
+        for raw in &drawing.shapes {
+            if let Some(kind) = raw.placeholder.and_then(|p| ph_type(p.kind))
+                && let Some(s) = placeholders.iter().find(|s| s.ph_type().is_some_and(|t| same_family(t, kind)))
+            {
+                let paragraphs = self.text_block(raw, &scope).map(|b| paragraph_list(&b)).unwrap_or_default();
+                self.drawn.insert(raw.spid, Drawn { id: s.id, paragraphs });
+            }
+        }
+        let timing = self.timing(&m.rec, &drawing.shapes);
         let Some(master) = self.p.masters.get_mut(parent.index) else { return };
         Arc::make_mut(master).layouts.push(Layout {
             id: LayoutId(id),
             name: "Title Master".into(),
+            timing,
             kind: LayoutType::Title,
             shapes: shapes.into_iter().chain(placeholders).collect(),
             background,
@@ -456,14 +492,24 @@ impl<'a> Ctx<'a> {
             notes,
             comments,
             transition: crate::show::transition(&s.rec),
+            timing: self.timing(&s.rec, &drawing.shapes),
             ..Default::default()
         })
     }
 
+    /// What plays on the drawing just converted, whose top shapes are `shapes`.
+    fn timing(&self, container: &Rec, shapes: &[RawShape]) -> Option<KeptTiming> {
+        if timing::has_tree(container) {
+            return timing::timing(container, &self.drawn);
+        }
+        let effects: Vec<_> = shapes.iter().filter_map(|r| Some((r.spid, r.effect?, self.drawn.get(&r.spid)?.clone()))).collect();
+        effects::timing(&effects)
+    }
+
     /// What each connector of the drawing just converted is joined to.
     fn joints(&self, container: &Rec) -> Joints {
-        let end = |to: Option<(u32, u32)>| to.and_then(|(shape, point)| Some((*self.drawn.get(&shape)?, point)));
-        draw::joined(container).iter().filter_map(|j| Some((*self.drawn.get(&j.connector)?, (end(j.start), end(j.end))))).collect()
+        let end = |to: Option<(u32, u32)>| to.and_then(|(shape, point)| Some((self.drawn.get(&shape)?.id, point)));
+        draw::joined(container).iter().filter_map(|j| Some((self.drawn.get(&j.connector)?.id, (end(j.start), end(j.end))))).collect()
     }
 
     /// The date, footer and slide number placeholders `hf` turns on, for those the slide doesn't
@@ -580,7 +626,7 @@ impl<'a> Ctx<'a> {
             let slot = if i.hover { &mut s.hover } else { &mut s.click };
             *slot = slot.take().or(link);
         }
-        self.drawn.insert(raw.spid, s.id);
+        self.drawn.insert(raw.spid, Drawn { id: s.id, paragraphs: vec![] });
         if raw.is_group {
             // Children are placed in slide points; the group's child space is its own box.
             let at = s.xfrm.unwrap_or_default();
@@ -629,6 +675,7 @@ impl<'a> Ctx<'a> {
             s.effects = Some(Effects { outer_shadow: Some(shadow), ..Default::default() });
         }
         if let Some(block) = self.text_block(raw, scope) {
+            self.drawn.insert(raw.spid, Drawn { id: s.id, paragraphs: paragraph_list(&block) });
             s.text = Some(self.text_body(&block, scope, &props, raw.flip_v));
         } else if ph.is_some() {
             // An empty placeholder draws nothing (its prompt shows only while editing).
