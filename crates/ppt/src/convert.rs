@@ -105,6 +105,7 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         defaults: draw::default_props(dgg),
         master_props: HashMap::new(),
     };
+    crate::fonts::add(&mut cx.p, &d.document);
     let environment = d.document.child(rt::ENVIRONMENT);
     if let Some(hf) = doc::headers_footers(&d.document) {
         cx.p.header_footer = deckcraft_model::HeaderFooter {

@@ -13,6 +13,7 @@ mod cfb;
 mod convert;
 mod doc;
 mod draw;
+mod fonts;
 mod geom;
 mod record;
 mod text;

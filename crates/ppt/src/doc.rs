@@ -41,6 +41,7 @@ pub mod rt {
     pub const TEXT_RULER: u16 = 0x0FA6;
     pub const TEXT_BYTES: u16 = 0x0FA8;
     pub const FONT_ENTITY: u16 = 0x0FB7;
+    pub const FONT_DATA: u16 = 0x0FB8;
     pub const CSTRING: u16 = 0x0FBA;
     pub const SLIDE_NUMBER_MC: u16 = 0x0FD8;
     pub const HEADERS_FOOTERS: u16 = 0x0FD9;
