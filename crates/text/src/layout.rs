@@ -5,7 +5,7 @@ use super::run::{Deco, DecoLine, GlyphRun};
 use super::shape::{SUB_SUPER, Upright, shape_para};
 use super::style::{Cell, Fields, Opts, ParaShaped, Style, spacing_pts};
 use super::{
-    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Ctx, FontFace, LineInfo, Paragraph, Rect, Run, RunKind, Shape, Spacing, Strike, TextBody,
+    Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Ctx, FontFace, LineInfo, Paragraph, Rect, Run, RunKind, Shape, Spacing, Strike, TextBody,
     TextDir, TextLayout, bidi, joins_following, joins_preceding, resolve,
 };
 
