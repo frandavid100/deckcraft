@@ -2641,10 +2641,12 @@ dependencies = [
  "image",
  "kurbo",
  "log",
+ "moxcms",
  "png 0.18.1",
  "skrifa 0.47.0",
  "vello_common",
  "vello_cpu",
+ "zune-jpeg",
 ]
 
 [[package]]
