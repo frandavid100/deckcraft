@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use craft_metafile::{Cap, HAlign, Item, Join, LineStyle, PlacedClip, PlacedItem, Text, Tile, VAlign};
 use deckcraft_fonts::{FontDb, FontFace};
-use kurbo::{Affine, BezPath, Rect, Shape as _};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _};
 use skrifa::MetadataProvider as _;
 use vello_cpu::{Pixmap, RenderContext, Resources, peniko};
 
@@ -51,21 +51,26 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
     ctx.push_clip_layer(&r.to_path(0.1));
     for it in pic.place(r, [0.0; 4]) {
         match it {
-            PlacedItem::Path { path, fill, stroke, line, even_odd, region, clips } => clipped(&mut ctx, region.as_deref(), &clips, |ctx| {
-                if let Some(f) = fill {
-                    ctx.set_paint(rgba(f));
-                    ctx.set_fill_rule(if even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
-                    ctx.fill_path(&path);
-                }
-                // The pen's caps, joins and dashes (GDI's default: round, solid); a cosmetic
-                // (zero-width) pen is one pixel.
-                if let Some((s, sw)) = stroke {
-                    ctx.set_paint(rgba(s));
-                    ctx.set_stroke(pen(sw.max(1.0), &line));
-                    ctx.stroke_path(&path);
-                }
-            }),
-            PlacedItem::Bitmap { index, rect, transform, region, clips } => clipped(&mut ctx, region.as_deref(), &clips, |ctx| {
+            PlacedItem::Path { path, fill, stroke, line, even_odd, region, clips } => {
+                // A pen reaches half its width, or more at its corners and square ends.
+                let reach = stroke.map_or(0.0, |(_, sw)| sw.max(1.0) * f64::from(line.miter_limit).max(2.0));
+                let area = path.bounding_box().inflate(reach, reach);
+                clipped(&mut ctx, area.is_finite().then_some(area), region.as_deref(), &clips, |ctx| {
+                    if let Some(f) = fill {
+                        ctx.set_paint(rgba(f));
+                        ctx.set_fill_rule(if even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
+                        ctx.fill_path(&path);
+                    }
+                    // The pen's caps, joins and dashes (GDI's default: round, solid); a cosmetic
+                    // (zero-width) pen is one pixel.
+                    if let Some((s, sw)) = stroke {
+                        ctx.set_paint(rgba(s));
+                        ctx.set_stroke(pen(sw.max(1.0), &line));
+                        ctx.stroke_path(&path);
+                    }
+                })
+            }
+            PlacedItem::Bitmap { index, rect, transform, region, clips } => clipped(&mut ctx, None, region.as_deref(), &clips, |ctx| {
                 let Some(Some(pm)) = pixmaps.get(index) else { return };
                 let (bw, bh) = (pm.width().max(1) as f64, pm.height().max(1) as f64);
                 ctx.set_paint(vello_cpu::Image {
@@ -83,7 +88,7 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
                 }
                 ctx.reset_paint_transform();
             }),
-            PlacedItem::Pattern { index, path, even_odd, tile, region, clips } => clipped(&mut ctx, region.as_deref(), &clips, |ctx| {
+            PlacedItem::Pattern { index, path, even_odd, tile, region, clips } => clipped(&mut ctx, None, region.as_deref(), &clips, |ctx| {
                 let Some(Item::Pattern { tile: t, .. }) = pic.items.get(index) else { return };
                 let key = Arc::as_ptr(t);
                 let (pm, avg) = tiles.entry(key).or_insert_with(|| (premul(t.width, t.height, &t.rgba), average(&t.rgba))).clone();
@@ -110,7 +115,7 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
                     }
                 }
             }),
-            PlacedItem::Text { index, transform, clip, region, clips } => clipped(&mut ctx, region.as_deref(), &clips, |ctx| {
+            PlacedItem::Text { index, transform, clip, region, clips } => clipped(&mut ctx, None, region.as_deref(), &clips, |ctx| {
                 let Some(Item::Text(t)) = pic.items.get(index) else { return };
                 if let Some(c) = clip {
                     ctx.push_clip_layer(&c.to_path(0.1));
@@ -141,12 +146,42 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
     image::RgbaImage::from_raw(w as u32, h as u32, px)
 }
 
-/// Draws `draw` inside the device-context clip and every clip path. No region is the default clip.
-fn clipped(ctx: &mut RenderContext, region: Option<&BezPath>, clips: &[Arc<PlacedClip>], draw: impl FnOnce(&mut RenderContext)) {
+/// Is `path` an upright rectangle that leaves at least a pixel around `area`?
+fn surrounds(path: &BezPath, area: Rect) -> bool {
+    let mut corners = [Point::ZERO; 5];
+    let mut n = 0;
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) if n == 0 => corners[0] = p,
+            PathEl::LineTo(p) if (1..5).contains(&n) => corners[n] = p,
+            PathEl::ClosePath if n >= 4 => continue,
+            _ => return false,
+        }
+        n += 1;
+    }
+    let [a, b, c, d, e] = corners;
+    let upright = (a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x) || (a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y);
+    let r = Rect::from_points(a, c);
+    let area = area.inflate(1.0, 1.0);
+    (n == 4 || (n == 5 && e == a)) && upright && r.x0 <= area.x0 && r.y0 <= area.y0 && r.x1 >= area.x1 && r.y1 >= area.y1
+}
+
+/// Draws `draw`, which paints within `area` if that is known, inside the device-context clip and
+/// every clip path. No region is the default clip. Each clip costs a layer, and some drawings set the
+/// same one for each of their thousands of lines: what falls outside is skipped, and a clip around
+/// all of `area` changes nothing.
+fn clipped(ctx: &mut RenderContext, area: Option<Rect>, region: Option<&BezPath>, clips: &[Arc<PlacedClip>], draw: impl FnOnce(&mut RenderContext)) {
+    let misses = |path: &BezPath| area.is_some_and(|area| area.inflate(1.0, 1.0).intersect(path.bounding_box()).is_zero_area());
+    if region.is_some_and(misses) || clips.iter().any(|c| misses(&c.path)) {
+        return;
+    }
+    let cuts = |path: &BezPath| !area.is_some_and(|area| surrounds(path, area));
+    let region = region.filter(|r| cuts(r));
+    let clips: Vec<_> = clips.iter().filter(|c| cuts(&c.path)).collect();
     if let Some(region) = region {
         ctx.push_clip_layer(region);
     }
-    for c in clips {
+    for c in &clips {
         ctx.set_fill_rule(if c.even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
         ctx.push_clip_layer(&c.path);
     }
@@ -408,4 +443,24 @@ fn premul(w: u32, h: u32, px: &[u8]) -> Option<Arc<Pixmap>> {
         })
         .collect();
     Some(Arc::new(Pixmap::from_parts(data, w as u16, h as u16)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clip_around_everything_drawn_is_left_out() {
+        let page = Rect::new(0.0, 0.0, 100.0, 50.0);
+        for area in [Rect::new(1.0, 1.0, 99.0, 49.0), Rect::new(20.0, 10.0, 20.0, 40.0)] {
+            assert!(surrounds(&page.to_path(0.1), area), "{area:?}");
+        }
+        // Its edge may show, or it is not an upright rectangle.
+        assert!(!surrounds(&page.to_path(0.1), Rect::new(0.5, 1.0, 99.0, 49.0)));
+        let around = page.inflate(500.0, 500.0);
+        assert!(surrounds(&around.to_path(0.1), page));
+        assert!(!surrounds(&(Affine::rotate(0.1) * around.to_path(0.1)), page));
+        assert!(!surrounds(&kurbo::Circle::new((50.0, 25.0), 500.0).to_path(0.1), page));
+        assert!(!surrounds(&BezPath::new(), page));
+    }
 }
