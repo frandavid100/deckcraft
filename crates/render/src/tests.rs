@@ -1535,6 +1535,19 @@ fn a_presentation_default_text_style_glow_needs_filters() {
     assert_green_glow_drawn_with_threads(&deck);
 }
 
+/// The text of a table's cells counts as well.
+#[test]
+fn a_table_cell_glow_needs_filters() {
+    let mut deck =
+        effect_text(|p| p.glow = Some(deckcraft_model::style::Glow { color: ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 255, 0)), radius: 8.0 }));
+    let slide = std::sync::Arc::make_mut(&mut deck.slides[0]);
+    let sh = slide.shapes.iter_mut().find(|s| s.text.is_some()).unwrap();
+    let mut table = Table::new(1, 1, 600.0, 300.0);
+    table.rows[0].cells[0].text = sh.text.take().unwrap();
+    sh.kind = ShapeKind::Table(table);
+    assert_green_glow_drawn_with_threads(&deck);
+}
+
 /// Asserts that `deck`'s first slide needs filters and that, rendered with worker threads
 /// requested, its text shows a green glow halo rather than a blank slide.
 fn assert_green_glow_drawn_with_threads(deck: &Presentation) {
