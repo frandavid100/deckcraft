@@ -239,10 +239,8 @@ pub(crate) fn draw_animated_layout(
             };
             let li = lines_of.line_at(run.para, *y);
             if !grads.iter().any(|(i, _)| *i == li) {
-                let scheme = deckcraft_color::ColorScheme::new(String::new(), [Rgba::BLACK; 12]);
-                let stops = g.stops.iter().map(|s| (s.pos, s.color.resolve(&scheme, None))).collect();
                 let bounds = l.lines.get(li).and_then(line_bounds).unwrap_or(tr);
-                grads.push((li, paint::gradient(&g.shape, stops, bounds, run.alpha * ps.opacity)));
+                grads.push((li, run_gradient(g, bounds, run.alpha * ps.opacity)));
             }
             let fill = grads.iter().find(|(i, _)| *i == li).map(|(_, g)| (g, Affine::translate((-*x, -*y))));
             draw_glyph_with(ctx, run, *gid, at, ps.opacity, fill, desaturation);
@@ -386,17 +384,42 @@ pub(crate) fn line_bounds(li: &deckcraft_text::LineInfo) -> Option<Rect> {
     (r.is_finite() && r.width() > 0.0 && r.height() > 0.0).then_some(r)
 }
 
+/// A run's gradient fill `g` laid out over `bounds`. Its colours are resolved already.
+pub(crate) fn run_gradient(g: &deckcraft_model::style::Gradient, bounds: Rect, alpha: f64) -> peniko::Gradient {
+    let scheme = deckcraft_color::ColorScheme::new(String::new(), [Rgba::BLACK; 12]);
+    let stops = g.stops.iter().map(|s| (s.pos, s.color.resolve(&scheme, None))).collect();
+    paint::gradient(&g.shape, stops, bounds, alpha)
+}
+
 #[derive(Clone, Copy, PartialEq)]
-enum TextEffect {
+pub(crate) enum TextEffect {
     Shadow,
     Glow,
 }
 
 /// Draw `run`'s shadow or glow (if it has one) under its glyphs, placed by `m`.
 fn text_effect(ctx: &mut RenderContext, run: &deckcraft_text::GlyphRun, which: TextEffect, m: Affine, opacity: f64) {
-    let Some(fx) = run.effects else { return };
-    let k = run.size / run.face.upem.max(1.0);
+    if run.effects.is_none() {
+        return;
+    }
     let scale = run.glyph_scale();
+    let glyphs: Vec<_> = run.glyphs.iter().map(|(gid, x, y)| (glyph(&run.face, *gid), glyph_place(run, *gid, *x, *y) * scale)).collect();
+    let k = run.size / run.face.upem.max(1.0);
+    effect(ctx, run, which, m, opacity, k, glyphs.iter().map(|(path, at)| (&**path, *at)));
+}
+
+/// Draw `run`'s shadow or glow (if it has one) for `glyphs`: outlines, each with its place in the
+/// space `m` maps. An outline's unit is `k` points.
+pub(crate) fn effect<'a>(
+    ctx: &mut RenderContext,
+    run: &deckcraft_text::GlyphRun,
+    which: TextEffect,
+    m: Affine,
+    opacity: f64,
+    k: f64,
+    glyphs: impl Iterator<Item = (&'a BezPath, Affine)>,
+) {
+    let Some(fx) = run.effects else { return };
     let px = scale_of(m);
     let (c, sigma, offset, grow) = match (which, fx.shadow, fx.glow) {
         (TextEffect::Shadow, Some(s), _) => (s.color, s.blur * 0.5 * px, Vec2::new(s.dx, s.dy), 0.0),
@@ -412,18 +435,14 @@ fn text_effect(ctx: &mut RenderContext, run: &deckcraft_text::GlyphRun, which: T
     ctx.set_transform(Affine::IDENTITY);
     ctx.push_layer(None, None, Some(alpha as f32), None, Some(blur(sigma)));
     ctx.set_paint(color(c.with_alpha(255), 1.0));
-    for (gid, x, y) in &run.glyphs {
-        let path = glyph(&run.face, *gid);
-        if path.elements().is_empty() {
-            continue;
-        }
-        // The offset is in slide space: a shadow falls the same way whatever the text's rotation.
-        let at = pre_translate(m * glyph_place(run, *gid, *x, *y), offset * px) * scale;
-        ctx.set_transform(at);
-        ctx.fill_path(&path);
+    // The offset is in slide space: a shadow falls the same way whatever the text's rotation.
+    let m = pre_translate(m, offset * px);
+    for (path, at) in glyphs.filter(|(path, _)| !path.elements().is_empty()) {
+        ctx.set_transform(m * at);
+        ctx.fill_path(path);
         if grow > 0.0 {
             ctx.set_stroke(kurbo::Stroke::new(grow / k.max(1e-9)).with_join(kurbo::Join::Round));
-            ctx.stroke_path(&path);
+            ctx.stroke_path(path);
         }
     }
     ctx.pop_layer();
