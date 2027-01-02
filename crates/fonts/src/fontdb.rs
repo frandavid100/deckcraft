@@ -1128,7 +1128,9 @@ impl FontDb {
     /// The face a document's text in `family` is drawn with, as PowerPoint draws it: the family
     /// when it is installed or bundled, or a metric-compatible stand-in (Carlito for Calibri,
     /// Liberation Sans for Arial…), or the family PowerPoint maps it to (Liberation Sans as Arial,
-    /// see `office_twin`); any other missing family is drawn in Calibri (or Carlito).
+    /// see `office_twin`), or one that looks like it for a font PowerPoint always has (Verdana,
+    /// Georgia…, drawn as wide as it with [`FontDb::stretch`]); any other missing family is drawn
+    /// in Calibri (or Carlito).
     /// Monospaced families keep a monospaced substitute instead of falling back to Calibri.
     /// DeckCraft's own default family keeps [`FontDb::face`]'s fallbacks.
     pub fn document_face(&self, family: &str, style: &str) -> Arc<FontFace> {
@@ -1141,10 +1143,13 @@ impl FontDb {
         if is_monospace_family(family) {
             return self.face(family, style);
         }
+        if let Some(face) = self.look_alike(family, style) {
+            return face;
+        }
         self.face(MISSING_FONT_FAMILY, style)
     }
 
-    fn try_family(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
+    pub(crate) fn try_family(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
         // Every installed file of the family first, so the best style is among the candidates. The
         // lock is held while the files load, so another thread looking up the family waits for
         // them rather than finding none and falling back to another family.

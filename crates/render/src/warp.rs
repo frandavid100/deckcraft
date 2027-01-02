@@ -124,8 +124,7 @@ pub(crate) fn draw(
     let mut off: Vec<Option<f64>> = vec![None; n];
     let mut items: Vec<Item> = Vec::new();
     for run in &l.runs {
-        let k = run.size / run.face.upem.max(1.0);
-        let skew = if run.fake_italic { Affine::new([1.0, 0.0, -0.2, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
+        let scale = run.glyph_scale();
         for (gid, x, y) in &run.glyphs {
             let Some(li) = lines_of.line_of(run.para, *y) else { continue };
             if let Some(o) = off.get_mut(li) {
@@ -136,7 +135,7 @@ pub(crate) fn draw(
                 continue;
             }
             let mut path = (*outline).clone();
-            path.apply_affine(Affine::translate((*x, *y)) * skew * Affine::scale(k));
+            path.apply_affine(Affine::translate((*x, *y)) * scale);
             let b = path.bounding_box();
             if !(b.x0.is_finite() && b.y0.is_finite() && b.x1.is_finite() && b.y1.is_finite()) {
                 continue;

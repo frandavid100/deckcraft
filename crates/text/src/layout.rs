@@ -397,7 +397,7 @@ fn place_paragraph(
     let margin = props.margin_left.unwrap_or(0.0).max(0.0);
     let indent = props.indent.unwrap_or(0.0);
     let mr = props.margin_right.unwrap_or(0.0).max(0.0);
-    let bullet_w = p.bullet.as_ref().map(|(s, st)| measure_str(&st.face, st.size, s).0).unwrap_or(0.0);
+    let bullet_w = p.bullet.as_ref().map(|(s, st)| measure_str(&st.face, st.size, s).0 * st.stretch).unwrap_or(0.0);
     let bullet_w = picture.as_ref().map_or(bullet_w, |marker| marker.width);
     let first_x = first_line_start(p.bullet.is_some() || picture.is_some(), margin, indent, bullet_w);
     let rest_x = margin;
@@ -486,7 +486,7 @@ fn line_advances(env: &ParaEnv, rl: &RawLine, is_last: bool, x0: f64, hang: Opti
     let shy_end = !is_last && line_cells.last().is_some_and(|c| c.ch == '\u{AD}');
     for (k, c) in line_cells.iter().enumerate() {
         let a = if shy_end && k + 1 == n {
-            p.faces.get(c.face).zip(p.styles.get(c.style)).map(|(f, st)| measure_str(f, st.size, "-").0).unwrap_or(0.0)
+            p.faces.get(c.face).zip(p.styles.get(c.style)).map(|(f, st)| measure_str(f, st.size, "-").0 * st.stretch_of(f)).unwrap_or(0.0)
         } else if c.ch == '\t' {
             tab_advance(x0 + x, env.tabs, p.props.default_tab.unwrap_or(72.0), tab_segment(&p.cells, rl.start + k), hang, x0 + avail)
         } else {
@@ -762,10 +762,11 @@ fn emit_bullet(out: &mut TextLayout, p: &ParaShaped, pl: &PlacedLine, shift_x: f
         face: st.face.clone(),
         size: st.size,
         color: st.color,
-        glyphs: g.into_iter().map(|(gid, x)| (gid, shift_x + bx + x, line.baseline)).collect(),
+        glyphs: g.into_iter().map(|(gid, x)| (gid, shift_x + bx + x * st.stretch, line.baseline)).collect(),
         cells: vec![],
         fake_bold: false,
         fake_italic: false,
+        stretch: st.stretch,
         outline: None,
         para: line.para,
         chars: (0, 0),
@@ -803,6 +804,7 @@ fn new_run(cell: &Cell, st: &Style, face: &Arc<FontFace>, para: usize, pos: &Cel
         cells: vec![],
         fake_bold: st.fake_bold,
         fake_italic: st.fake_italic,
+        stretch: st.stretch_of(face),
         outline: st.outline,
         para,
         chars: (pos.ci, pos.ci + 1),
@@ -884,7 +886,7 @@ fn push_cell_glyphs(r: &mut GlyphRun, p: &ParaShaped, line: &LineInfo, place: &L
 fn push_tatweel(r: &mut GlyphRun, face: Option<&Arc<FontFace>>, cell: &Cell, fill: (f64, f64), pos: &CellPos) {
     let (cl, kash) = fill;
     let tg = face.map(|f| f.glyph_for('\u{0640}')).unwrap_or(0);
-    let tw = face.map(|f| f.advance(tg) * pos.size / f.upem.max(1.0)).unwrap_or(0.0);
+    let tw = face.map(|f| f.advance(tg) * r.stretch * pos.size / f.upem.max(1.0)).unwrap_or(0.0);
     if tg != 0 && tw > 0.0 {
         let count = ((kash / tw).ceil() as usize).clamp(1, 256);
         for i in 0..count {

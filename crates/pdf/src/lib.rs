@@ -742,7 +742,7 @@ fn text_layer_glyphs(run: &deckcraft_text::GlyphRun, text: &str, baseline: f64) 
         .iter()
         .enumerate()
         .map(|(gi, g)| {
-            let next = run.glyphs.get(gi + 1).map_or(g.1 + run.face.advance(g.0) * run.size / run.face.upem.max(1.0), |nx| nx.1);
+            let next = run.glyphs.get(gi + 1).map_or(g.1 + run.face.advance(g.0) * run.stretch * run.size / run.face.upem.max(1.0), |nx| nx.1);
             let range = ranges.get(gi).cloned().unwrap_or(text.len()..text.len());
             // Layout y increases downward, while Krilla subtracts the offset from the baseline.
             let y_offset = ((baseline - g.2) / run.size) as f32;

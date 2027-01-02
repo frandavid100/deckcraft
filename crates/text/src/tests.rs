@@ -2346,3 +2346,27 @@ fn only_so_much_text_is_set_to_be_shown() {
     assert!(shown[3] > whole / 2 && shown[3] < whole, "{shown:?}");
     assert_eq!(shown[4..], [0; 2]);
 }
+
+/// Text in a font that stands in for a missing one is laid out and drawn as wide as the missing one.
+#[test]
+fn a_stand_in_is_laid_out_and_drawn_at_its_stretch() {
+    let Some(family) = ["Verdana", "Arial Narrow", "Georgia", "Arial Black"].into_iter().find(|f| {
+        let db = FontDb::global();
+        db.stretch(f, &db.document_face(f, "Regular"), false, false) != 1.0
+    }) else {
+        return;
+    };
+    let (p, mut sh) = setup("one text", 600.0, 300.0);
+    let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+    para.props.bullet = Some(Bullet::None);
+    para.runs[0].props.font = Some(family.into());
+    let l = lay(&p, &sh, 600.0, 300.0);
+    let run = &l.runs[0];
+    assert_ne!(run.stretch, 1.0);
+    let natural = measure_str(&run.face, run.size, "one text").0;
+    let edges = &l.lines[0].edges;
+    let width = edges.last().unwrap().1 - edges[0].0;
+    assert!((width - natural * run.stretch).abs() < 0.01 * natural, "{width}, {natural} × {}", run.stretch);
+    let drawn = run.glyph_scale() * Point::new(run.face.upem, 0.0);
+    assert!((drawn.x - run.size * run.stretch).abs() < 1e-6);
+}

@@ -12,6 +12,7 @@ mod fallback;
 mod fontdb;
 pub mod script;
 mod shape;
+mod stand_in;
 
 pub use fallback::{bundled_families, covers_cluster, is_emoji_cluster, ligature_carets};
 pub use fontdb::{

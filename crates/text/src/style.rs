@@ -2,7 +2,7 @@ use super::fonts::known_face;
 use super::run::{RunEffects, Underline};
 use super::shape::run_effects;
 use super::symbol::{is_symbol_font, symbol_code};
-use super::{Arc, Caps, Ctx, Fill, FontFace, FontSlot, ParaProps, Rect, Rgba, RunProps, ScriptTag, Spacing, Strike, resolve};
+use super::{Arc, Caps, Ctx, Fill, FontDb, FontFace, FontSlot, ParaProps, Rect, Rgba, RunProps, ScriptTag, Spacing, Strike, resolve};
 
 /// Values for fields (`slidenum`, `datetime…`, `footer`). `None` keeps the field's saved text.
 pub trait Fields {
@@ -40,6 +40,8 @@ pub(crate) struct Style {
     pub(crate) alpha: f64,
     pub(crate) fake_bold: bool,
     pub(crate) fake_italic: bool,
+    /// How much wider `face` is drawn, so that it takes the room of the font it stands in for.
+    pub(crate) stretch: f64,
     pub(crate) baseline: f64,
     pub(crate) spacing: f64,
     pub(crate) caps: Caps,
@@ -69,6 +71,12 @@ pub(crate) struct Style {
 }
 
 impl Style {
+    /// How much wider than designed `face` is drawn: a face that only fills in for characters the
+    /// style's own lacks keeps its width.
+    pub(crate) fn stretch_of(&self, face: &Arc<FontFace>) -> f64 {
+        if Arc::ptr_eq(face, &self.face) { self.stretch } else { 1.0 }
+    }
+
     /// Is `ch` drawn as a small capital? Not the code of a symbol, which has no capital.
     pub(crate) fn small_capital(&self, ch: char) -> bool {
         self.caps == Caps::Small && ch.is_lowercase() && symbol_code(ch, &self.own_symbols, self.sym.as_deref()).is_none()
@@ -134,7 +142,15 @@ pub(crate) fn make_style(ctx: &Ctx, r: &RunProps, scale: f64, prompt: Option<Rgb
     let family = resolve::font_family(ctx, r);
     let bold = r.bold.unwrap_or(false);
     let italic = r.italic.unwrap_or(false);
-    let face = super::fonts::face(ctx.pres, &family, style_name(bold, italic));
+    let style = style_name(bold, italic);
+    let (face, stretch) = known_face(ctx.pres, &family, style).map_or_else(
+        || {
+            let face = FontDb::global().document_face(&family, style);
+            let stretch = FontDb::global().stretch(&family, &face, bold, italic);
+            (face, stretch)
+        },
+        |own| (own, 1.0),
+    );
     let fake_bold = bold && face.weight < 550.0;
     let fake_italic = italic && !face.italic;
     let size = (r.size.unwrap_or(18.0) * scale).clamp(0.5, 4000.0);
@@ -176,6 +192,7 @@ pub(crate) fn make_style(ctx: &Ctx, r: &RunProps, scale: f64, prompt: Option<Rgb
         alpha,
         fake_bold,
         fake_italic,
+        stretch,
         baseline: r.baseline.unwrap_or(0.0),
         spacing: r.spacing.unwrap_or(0.0) * scale,
         caps: r.caps.unwrap_or(Caps::None),
