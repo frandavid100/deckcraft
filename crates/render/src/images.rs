@@ -9,6 +9,12 @@ use vello_cpu::Pixmap;
 
 const BUDGET: usize = 512 << 20;
 
+/// Past this, pictures that none of the last [`RECENT`] renders used are dropped: going back to
+/// their slide decodes them again. Those in use stay, up to [`BUDGET`], so that editing a slide
+/// with many photos doesn't decode them after every change.
+const KEPT: usize = 128 << 20;
+const RECENT: usize = 4;
+
 /// Largest straight-RGBA picture a decode may produce (bytes, 4 per pixel). Checked from the
 /// header before decoding and again before the conversion to RGBA, which the decoder's own
 /// allocation limit doesn't cover (a grey image converts to four times its decoded size).
@@ -27,11 +33,19 @@ struct Entry {
     stamp: u64,
 }
 
+impl Entry {
+    fn size(&self) -> usize {
+        self.pm.width() as usize * self.pm.height() as usize * 4
+    }
+}
+
 #[derive(Default)]
 struct Cache {
     map: HashMap<(usize, u32, u64), Entry>,
     bytes: usize,
     clock: u64,
+    /// The clock when each of the last renders started, oldest first.
+    renders: [u64; RECENT],
     /// Failed sources by address; each holds its bytes so the address can't be reused while it
     /// is listed. `bad_order` is oldest first; `bad_bytes` their encoded size.
     bad: HashMap<usize, Arc<Vec<u8>>>,
@@ -81,6 +95,14 @@ static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 fn with<R>(f: impl FnOnce(&mut Cache) -> R) -> R {
     let mut g = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     f(g.get_or_insert_with(Cache::default))
+}
+
+/// Called as each render starts, to know which pictures are in use.
+pub(crate) fn start_render() {
+    with(|c| {
+        c.renders.rotate_left(1);
+        c.renders[RECENT - 1] = c.clock;
+    });
 }
 
 fn adjust_key(a: &PictureAdjust) -> u64 {
@@ -155,6 +177,18 @@ impl Cache {
 
     fn is_bad(&self, addr: usize, bytes: &Arc<Vec<u8>>) -> bool {
         self.bad.get(&addr).is_some_and(|b| Arc::ptr_eq(b, bytes))
+    }
+
+    fn drop_oldest(&mut self) {
+        while self.bytes > KEPT && self.map.len() > 1 {
+            let Some((&oldest, entry)) = self.map.iter().min_by_key(|(_, e)| e.stamp) else { break };
+            if self.bytes <= BUDGET && entry.stamp > self.renders[0] {
+                break;
+            }
+            if let Some(e) = self.map.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(e.size());
+            }
+        }
     }
 }
 
@@ -360,20 +394,14 @@ fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option
         img = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
     }
     apply_adjust(&mut img, adj);
-    let (w, h) = img.dimensions();
     let visible = img.pixels().any(|p| p[3] != 0);
     let pm = pixmap(&img)?;
     with(|c| {
         c.clock += 1;
-        let n = w as usize * h as usize * 4;
-        c.bytes += n;
-        c.map.insert(key, Entry { _bytes: bytes.clone(), pm: pm.clone(), visible, stamp: c.clock });
-        while c.bytes > BUDGET && c.map.len() > 1 {
-            let Some(oldest) = c.map.iter().min_by_key(|(_, e)| e.stamp).map(|(k, _)| *k) else { break };
-            if let Some(e) = c.map.remove(&oldest) {
-                c.bytes = c.bytes.saturating_sub(e.pm.width() as usize * e.pm.height() as usize * 4);
-            }
-        }
+        let entry = Entry { _bytes: bytes.clone(), pm: pm.clone(), visible, stamp: c.clock };
+        c.bytes += entry.size();
+        c.map.insert(key, entry);
+        c.drop_oldest();
     });
     Some((pm, visible))
 }
@@ -764,6 +792,35 @@ mod tests {
         let a = decode_anim(&out, &PictureAdjust::default()).expect("animated");
         assert_eq!(a.frames.len(), GIF_MAX_FRAMES);
         assert_eq!(a.ends.len(), GIF_MAX_FRAMES);
+    }
+
+    #[test]
+    fn only_pictures_in_use_stay_past_the_usual_amount() {
+        // 64 MB each.
+        let pm = Arc::new(Pixmap::new(4096, 4096));
+        let mut c = Cache::default();
+        let draw = |c: &mut Cache, pictures: std::ops::Range<usize>| {
+            c.renders.rotate_left(1);
+            c.renders[RECENT - 1] = c.clock;
+            for i in pictures {
+                c.clock += 1;
+                let entry = Entry { _bytes: Arc::default(), pm: pm.clone(), visible: true, stamp: c.clock };
+                c.bytes += entry.size();
+                c.map.insert((i, 12, 0), entry);
+                c.drop_oldest();
+            }
+        };
+        // A slide with five photos keeps them all.
+        draw(&mut c, 0..5);
+        assert_eq!(c.map.len(), 5);
+        // The next slides, with one each, leave two.
+        for i in 5..12 {
+            draw(&mut c, i..i + 1);
+        }
+        assert!(c.map.len() <= RECENT && c.map.contains_key(&(11, 12, 0)), "{}", c.map.len());
+        // Never more than the whole budget.
+        draw(&mut c, 20..40);
+        assert!(c.bytes <= BUDGET);
     }
 
     /// #873: a GIF whose full-size frames don't all fit the budget plays every frame, smaller,
