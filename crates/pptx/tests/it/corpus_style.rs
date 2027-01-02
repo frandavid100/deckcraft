@@ -412,3 +412,25 @@ fn paragraph_build_without_bld_lst_still_folds_into_by_paragraph() {
     assert_eq!(back_mismatch.slides[0].animations.len(), 2);
     assert!(back_mismatch.slides[0].animations.iter().all(|a| a.text_build == TextBuild::default()));
 }
+
+/// A run saved with an empty effect list keeps its style's shadow off once reopened; the run next
+/// to it still takes it.
+#[test]
+fn a_run_without_the_shadow_of_its_style_stays_without_it() {
+    let mut p = defaults::new_presentation(None);
+    let mut s = shape(&mut p, "Runs", 40.0, 40.0, 400.0, 60.0);
+    let off = RunProps { own_effects: Some(true), ..Default::default() };
+    let mut text =
+        TextBody { paragraphs: vec![Paragraph { runs: vec![Run::with("off", off), Run::new("on")], ..Default::default() }], ..Default::default() };
+    let run = RunProps { shadow: Some(shadow(false, 45.0)), ..Default::default() };
+    text.list_style.set(0, deckcraft_model::text::LevelStyle { run, ..Default::default() });
+    s.text = Some(text);
+    Arc::make_mut(&mut p.slides[0]).shapes.push(s);
+    let back = deckcraft_pptx::import(&deckcraft_pptx::export(&p).unwrap()).unwrap();
+    let shape = by_name(&back, "Runs");
+    let text = shape.text.as_ref().unwrap();
+    let ctx = deckcraft_model::resolve::Ctx::for_slide(&back, &back.slides[0]).unwrap();
+    let shadowed: Vec<bool> =
+        text.paragraphs[0].runs.iter().map(|r| deckcraft_model::resolve::run(&ctx, shape, &text.paragraphs[0], &r.props).shadow.is_some()).collect();
+    assert_eq!(shadowed, [false, true]);
+}

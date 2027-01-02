@@ -763,6 +763,7 @@ fn run_props_to(r: &dm_text::RunProps) -> cd_text::RunProps {
         glow: r.glow.as_ref().map(glow_to),
         reflection: r.reflection.as_ref().map(reflection_to),
         soft_edge: r.soft_edge,
+        own_effects: r.own_effects,
         no_proof: r.no_proof,
         normalize_height: r.normalize_height,
     }
@@ -804,6 +805,7 @@ fn run_props_from(r: cd_text::RunProps) -> dm_text::RunProps {
         glow: r.glow.map(glow_from),
         reflection: r.reflection.map(reflection_from),
         soft_edge: r.soft_edge,
+        own_effects: r.own_effects,
         no_proof: r.no_proof,
         normalize_height: r.normalize_height,
     }
