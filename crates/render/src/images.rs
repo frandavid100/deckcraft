@@ -1,6 +1,7 @@
 //! Decoded pictures shared by every render on this process, keyed by the media bytes' address and
 //! the requested size level and adjustments, so each picture is decoded once per size.
 
+mod inks;
 mod salvage;
 
 use std::collections::{HashMap, VecDeque};
@@ -229,6 +230,9 @@ fn decode_raster(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
         && !fits(w, h, max)
     {
         return None;
+    }
+    if let Some(img) = inks::decode(bytes, max) {
+        return Some(img);
     }
     let Ok(img) = image::load_from_memory(bytes) else { return salvage::decode(bytes, max) };
     if !fits(img.width(), img.height(), max) {
