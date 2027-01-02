@@ -1548,6 +1548,25 @@ fn a_table_cell_glow_needs_filters() {
     assert_green_glow_drawn_with_threads(&deck);
 }
 
+/// So do the shapes a diagram is drawn from.
+#[test]
+fn a_diagram_drawing_glow_needs_filters() {
+    let mut deck =
+        effect_text(|p| p.glow = Some(deckcraft_model::style::Glow { color: ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 255, 0)), radius: 8.0 }));
+    let slide = std::sync::Arc::make_mut(&mut deck.slides[0]);
+    let sh = slide.shapes.iter_mut().find(|s| s.text.is_some()).unwrap();
+    let (drawn, xfrm) = (sh.clone(), sh.xfrm.unwrap());
+    let group = ShapeKind::Group { children: vec![drawn], child: xfrm };
+    *sh = Shape {
+        id: ShapeId(742),
+        xfrm: Some(xfrm),
+        kind: ShapeKind::Opaque { label: "SmartArt".into(), xml: String::new(), preview: None, parts: vec![] },
+        drawing: Some(Box::new(Shape { xfrm: Some(xfrm), kind: group, ..Default::default() })),
+        ..Default::default()
+    };
+    assert_green_glow_drawn_with_threads(&deck);
+}
+
 /// Asserts that `deck`'s first slide needs filters and that, rendered with worker threads
 /// requested, its text shows a green glow halo rather than a blank slide.
 fn assert_green_glow_drawn_with_threads(deck: &Presentation) {

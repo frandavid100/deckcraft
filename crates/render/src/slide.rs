@@ -17,24 +17,19 @@ pub fn panics_caught() -> u64 {
 /// Does anything on this slide (or its layout/master graphics) use blur-based effects?
 pub fn needs_filters(pres: &Presentation, slide: &Slide) -> bool {
     let Some(rctx) = Ctx::for_slide(pres, slide).map(Ctx::to_show) else { return false };
-    let mut any = false;
-    let mut check = |shapes: &[Shape]| {
+    let uses = |s: &Shape| resolve::effects(&rctx, s).0.is_some_and(|e| !e.is_empty()) || text_has_effects(&rctx, s);
+    let check = |shapes: &[Shape]| {
+        let mut any = false;
         deckcraft_model::walk(shapes, &mut |s, _| {
-            if any {
-                return;
-            }
-            let (e, _) = resolve::effects(&rctx, s);
-            if e.is_some_and(|e| !e.is_empty()) || text_has_effects(&rctx, s) {
-                any = true;
+            any = any || uses(s);
+            // What a diagram or a chart draws from is not among its children.
+            if let Some(d) = s.drawing.as_deref().filter(|_| !any) {
+                deckcraft_model::walk(std::slice::from_ref(d), &mut |s, _| any = any || uses(s));
             }
         });
+        any
     };
-    check(&slide.shapes);
-    if let Some(l) = rctx.layout {
-        check(&l.shapes);
-    }
-    check(&rctx.master.shapes);
-    any
+    check(&slide.shapes) || rctx.layout.is_some_and(|l| check(&l.shapes)) || check(&rctx.master.shapes)
 }
 
 /// Does the shape's text, or that of its table's cells, have a shadow or glow (on a run, in its paragraph's `defRPr`, in its list
