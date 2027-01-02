@@ -9,7 +9,7 @@ use deckcraft_text::{GlyphRun, TextLayout};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _};
 use vello_cpu::{RenderContext, peniko};
 
-use crate::text_draw::{LineIndex, draw_picture_bullets};
+use crate::text_draw::{LineIndex, TextEffect, draw_picture_bullets, effect, run_gradient};
 use crate::{ParaState, ShapeState, color, glyph, scale_of, text_transform};
 
 /// Most points one warped glyph may have (a hostile size or zoom can't explode the work).
@@ -178,29 +178,50 @@ pub(crate) fn draw(
     }
     // The warp bends glyph outlines and decorations. Paint raster list markers at their layout positions.
     draw_picture_bullets(ctx, l, m, para, state.text_desaturation, track_picture_bullet);
+    items.retain(|it| it.state.visible && it.state.opacity > 0.001);
+    // Where each line's ink ends up: a gradient fill spans it.
+    let mut drawn: Vec<Option<Rect>> = vec![None; n];
+    for it in &mut items {
+        it.path = warp_path(&it.path, tol, seg, &|p| mapper.map(it.line, p));
+        let b = it.path.bounding_box();
+        if let Some(slot) = drawn.get_mut(it.line).filter(|_| b.is_finite()) {
+            *slot = Some(slot.map_or(b, |r| r.union(b)));
+        }
+    }
+    // Shadows, then glows, under all the text, as for text that isn't warped.
+    for pass in [TextEffect::Shadow, TextEffect::Glow] {
+        for of_run in items.chunk_by(|a, b| std::ptr::eq(a.run, b.run)) {
+            let Some((run, ps)) = of_run.first().map(|it| (it.run, it.state)) else { continue };
+            let at = m * Affine::translate(ps.offset);
+            effect(ctx, run, pass, at, ps.opacity, 1.0, of_run.iter().map(|it| (&it.path, Affine::IDENTITY)));
+        }
+    }
     for it in &items {
         let (run, ps) = (it.run, it.state);
-        if !ps.visible || ps.opacity <= 0.001 {
-            continue;
-        }
         let alpha = run.alpha * ps.opacity;
         if (alpha <= 0.0 || run.color.a == 0) && run.outline.is_none() {
             continue;
         }
-        let path = warp_path(&it.path, tol, seg, &|p| mapper.map(it.line, p));
+        let path = &it.path;
         ctx.set_transform(m * Affine::translate(ps.offset));
-        if alpha > 0.0 && run.color.a > 0 {
+        let gradient = run.gradient.as_ref().filter(|g| !g.stops.is_empty()).zip(drawn.get(it.line).copied().flatten());
+        if let Some((g, bounds)) = gradient
+            && alpha > 0.0
+        {
+            ctx.set_paint(run_gradient(g, bounds, alpha));
+            ctx.fill_path(path);
+        } else if alpha > 0.0 && run.color.a > 0 {
             ctx.set_paint(color(run.color, alpha));
-            ctx.fill_path(&path);
+            ctx.fill_path(path);
             if run.fake_bold {
                 ctx.set_stroke(kurbo::Stroke::new(run.size * 0.025).with_join(kurbo::Join::Round));
-                ctx.stroke_path(&path);
+                ctx.stroke_path(path);
             }
         }
         if let Some((oc, ow)) = run.outline {
             ctx.set_paint(color(oc, ps.opacity));
             ctx.set_stroke(kurbo::Stroke::new(ow.max(0.0)).with_join(kurbo::Join::Round));
-            ctx.stroke_path(&path);
+            ctx.stroke_path(path);
         }
     }
     for d in l.decos.iter().filter(|d| !d.behind) {
