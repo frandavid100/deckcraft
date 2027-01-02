@@ -532,6 +532,12 @@ pub struct RunProps {
     pub reflection: Option<crate::style::Reflection>,
     /// Soft-edge radius in points (`a:softEdge`).
     pub soft_edge: Option<f64>,
+    /// `Some(true)`: the run has its own `a:effectLst`, possibly empty, which replaces the one its
+    /// paragraph and list styles give it. Its shadow, inner shadow, glow, reflection and soft edge
+    /// are then exactly the fields above, and none of them is inherited, so an empty list turns
+    /// inherited effects off. Other formatting still inherits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_effects: Option<bool>,
     /// Spelling/grammar errors are not flagged.
     pub no_proof: Option<bool>,
     pub normalize_height: Option<bool>,
@@ -545,6 +551,8 @@ where
 }
 
 impl RunProps {
+    /// Fills what this run leaves unset from `p`, its paragraph or list style. The effects come as
+    /// one list: none of them when the run has its own ([`RunProps::own_effects`]).
     pub fn inherit(&mut self, p: &RunProps) {
         macro_rules! take {
             ($($f:ident),*) => { $( if self.$f.is_none() { self.$f.clone_from(&p.$f); } )* };
@@ -571,14 +579,27 @@ impl RunProps {
             hover,
             lang,
             alt_lang,
-            shadow,
-            inner_shadow,
-            glow,
-            reflection,
-            soft_edge,
             no_proof,
             normalize_height
         );
+        self.inherit_effects(p);
+    }
+
+    /// Takes `p`'s effects (shadow, inner shadow, glow, reflection, soft edge) unless this run has
+    /// its own list, which replaces `p`'s as a whole. A list `p` has of its own passes down too.
+    fn inherit_effects(&mut self, p: &RunProps) {
+        if self.own_effects == Some(true) {
+            return;
+        }
+        macro_rules! take {
+            ($($f:ident),*) => { $( if self.$f.is_none() { self.$f.clone_from(&p.$f); } )* };
+        }
+        take!(shadow, inner_shadow, glow, reflection, soft_edge);
+        // `p`'s own list passes down even over a run's explicit `Some(false)`, so a more distant
+        // style inherited next can't add its effects back.
+        if self.own_effects.is_none() || p.own_effects == Some(true) {
+            self.own_effects = p.own_effects;
+        }
     }
 }
 
