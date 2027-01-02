@@ -1935,6 +1935,39 @@ fn wordart_plain_stretches_the_ink_over_the_text_rect() {
 }
 
 #[test]
+fn warped_text_keeps_its_shadow_and_gradient() {
+    use deckcraft_model::style::{Gradient, GradientShape, GradientStop};
+    let (red, blue) = (deckcraft_color::Rgba::rgb(255, 0, 0), deckcraft_color::Rgba::rgb(0, 0, 255));
+    let mut deck = wordart(Some("textPlain"), "WARPED");
+    let run = &mut std::sync::Arc::make_mut(&mut deck.slides[0]).shapes[0].text.as_mut().unwrap().paragraphs[0].runs[0].props;
+    run.shadow = Some(deckcraft_model::style::Shadow { color: ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 255, 0)), ..shadow(0.0, 30.0, 90.0) });
+    let stop = |pos, c| GradientStop { pos, color: ColorRef::rgb(c) };
+    run.fill = Some(Fill::Gradient(Gradient {
+        stops: vec![stop(0.0, red), stop(1.0, blue)],
+        shape: GradientShape::Linear { angle: 0.0, scaled: false },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.0; 4],
+    }));
+    let img = render_slide(&deck, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    // The mean column and the lowest row of the pixels where channel `c` is the strongest by far.
+    let spot = |c: usize| {
+        let at: Vec<(u32, u32)> = (0..img.height)
+            .flat_map(|y| (0..img.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = img.pixel(x, y);
+                (0..3).all(|i| i == c || i32::from(p[c]) > i32::from(p[i]) + 120)
+            })
+            .collect();
+        assert!(!at.is_empty(), "channel {c} is not drawn");
+        (at.iter().map(|p| p.0).sum::<u32>() / at.len() as u32, at.iter().map(|p| p.1).max().unwrap_or(0))
+    };
+    let (red, green, blue) = (spot(0), spot(1), spot(2));
+    assert!(red.0 < green.0 && green.0 < blue.0, "the gradient crosses the word: {red:?} {green:?} {blue:?}");
+    assert!(green.1 > red.1 && green.1 > blue.1, "the shadow falls below it: {red:?} {green:?} {blue:?}");
+}
+
+#[test]
 fn unknown_or_absent_warps_draw_flat_text() {
     let o = RenderOpts { scale: 0.5, ..Default::default() };
     // Warm the font database first (other tests load fonts concurrently).
