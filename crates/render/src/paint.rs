@@ -65,6 +65,14 @@ pub fn fill_path(
                 }
                 return;
             }
+            if let GradientShape::Path { focus, .. } = &g.shape {
+                let from = crate::pathgrad::circle_focus(*focus, bounds);
+                let off = from.center().distance(tile.center()) > tile.width().hypot(tile.height()) / 2.0 * 0.999;
+                if from.is_finite() && (off || from.width().max(from.height()) > 1e-6) {
+                    crate::pathgrad::fill_circle(ctx, from, &crate::ramp::expand(&stops), bounds, tile, path, m, alpha);
+                    return;
+                }
+            }
             // PowerPoint's ramp between stops (linear light, S-shaped), see `ramp`.
             let stops: Vec<peniko::ColorStop> =
                 crate::ramp::expand(&stops).into_iter().map(|(o, c)| peniko::ColorStop { offset: o as f32, color: color(c, alpha).into() }).collect();
@@ -170,12 +178,13 @@ pub fn gradient(shape: &GradientShape, mut stops: Vec<(f64, Rgba)>, bounds: Rect
 ///
 /// With a tile rectangle (`tile`, otherwise `bounds` itself) the end circle is the one around
 /// the tile, while the focus stays placed in `bounds`.
+///
+/// It takes the focus as a point inside the circle; shapes and backgrounds with any other go
+/// through `pathgrad::fill_circle`.
 pub fn circle_gradient(focus: [f64; 4], bounds: Rect, tile: Rect) -> peniko::Gradient {
-    let fx = bounds.x0 + bounds.width() * (focus[0] + (1.0 - focus[2])) / 2.0;
-    let fy = bounds.y0 + bounds.height() * (focus[1] + (1.0 - focus[3])) / 2.0;
     let c = tile.center();
     let r = (tile.width().hypot(tile.height()) / 2.0).max(1e-6);
-    let f = Point::new(fx, fy);
+    let f = crate::pathgrad::circle_focus(focus, bounds).center();
     if !(f.is_finite() && c.is_finite() && r.is_finite()) {
         return peniko::Gradient::new_radial(c, r as f32);
     }
