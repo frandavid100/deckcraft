@@ -124,6 +124,7 @@ fn bullet_face(db: &FontDb, st: &mut Style, label: &str) {
     let chars: Vec<char> = label.chars().collect();
     if !chars.is_empty() && !deckcraft_fonts::covers_cluster(&st.face, &chars) {
         st.face = db.cascade(&chars, std::slice::from_ref(&st.face), st.style_name);
+        st.stretch = 1.0;
     }
 }
 
@@ -421,6 +422,7 @@ fn shape_item(
         let size = if st.is_some_and(|s| s.baseline != 0.0) { size * SUB_SUPER } else { size };
         size / upem
     };
+    let across = |cell: &Cell| scale_of(cell) * styles.get(cell.style).map_or(1.0, |s| s.stretch_of(face));
     // Cluster heads in this item, ascending; each cluster spans to the next head.
     let mut heads: Vec<usize> = glyphs.iter().filter_map(|g| char_at_byte.get(&g.cluster).copied()).filter(|h| range.contains(h)).collect();
     heads.sort_unstable();
@@ -433,10 +435,10 @@ fn shape_item(
         if matches!(cell.ch, '\t'..='\u{b}') {
             continue;
         }
-        let s = scale_of(cell);
+        let (s, sx) = (scale_of(cell), across(cell));
         let w = width.entry(h).or_insert(0.0);
-        cell.glyphs.push((g.gid, *w + g.x_offset as f64 * s, -(g.y_offset as f64) * s));
-        *w += g.x_advance as f64 * s;
+        cell.glyphs.push((g.gid, *w + g.x_offset as f64 * sx, -(g.y_offset as f64) * s));
+        *w += g.x_advance as f64 * sx;
         let e = lig.entry(h).or_insert((g.gid, 0));
         e.1 += 1;
     }
@@ -453,7 +455,7 @@ fn shape_item(
         if m > 1
             && let Some(&(gid, 1)) = lig.get(&h)
         {
-            let s = cells.get(h).map(scale_of).unwrap_or(0.0);
+            let s = cells.get(h).map(across).unwrap_or(0.0);
             let carets = deckcraft_fonts::ligature_carets(face, gid);
             if carets.len() + 1 >= m {
                 bounds.extend(carets.iter().take(m - 1).map(|c| (*c as f64 * s).clamp(0.0, w)));

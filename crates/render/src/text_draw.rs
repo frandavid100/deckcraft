@@ -396,7 +396,7 @@ enum TextEffect {
 fn text_effect(ctx: &mut RenderContext, run: &deckcraft_text::GlyphRun, which: TextEffect, m: Affine, opacity: f64) {
     let Some(fx) = run.effects else { return };
     let k = run.size / run.face.upem.max(1.0);
-    let skew = if run.fake_italic { Affine::new([1.0, 0.0, -0.2, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
+    let scale = run.glyph_scale();
     let px = scale_of(m);
     let (c, sigma, offset, grow) = match (which, fx.shadow, fx.glow) {
         (TextEffect::Shadow, Some(s), _) => (s.color, s.blur * 0.5 * px, Vec2::new(s.dx, s.dy), 0.0),
@@ -418,7 +418,7 @@ fn text_effect(ctx: &mut RenderContext, run: &deckcraft_text::GlyphRun, which: T
             continue;
         }
         // The offset is in slide space: a shadow falls the same way whatever the text's rotation.
-        let at = pre_translate(m * glyph_place(run, *gid, *x, *y), offset * px) * skew * Affine::scale(k);
+        let at = pre_translate(m * glyph_place(run, *gid, *x, *y), offset * px) * scale;
         ctx.set_transform(at);
         ctx.fill_path(&path);
         if grow > 0.0 {
@@ -467,13 +467,13 @@ fn draw_glyph_with(
     if path.elements().is_empty() {
         return;
     }
-    let skew = if run.fake_italic { Affine::new([1.0, 0.0, -0.2, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
-    ctx.set_transform(at * skew * Affine::scale(k));
+    let scale = run.glyph_scale();
+    ctx.set_transform(at * scale);
     if let Some((g, to_text)) = fill
         && alpha > 0.0
     {
         ctx.set_paint(g.clone());
-        ctx.set_paint_transform((skew * Affine::scale(k)).inverse() * to_text);
+        ctx.set_paint_transform(scale.inverse() * to_text);
         ctx.fill_path(&path);
         ctx.reset_paint_transform();
     } else if alpha > 0.0 && run.color.a > 0 {

@@ -238,8 +238,7 @@ pub fn text_outline(rctx: &Ctx, s: &Shape, m: Affine) -> (kurbo::BezPath, Option
     let m = crate::text_transform(m, tr, layout.rotation);
     let mut first = None;
     for run in &layout.runs {
-        let k = run.size / run.face.upem.max(1.0);
-        let skew = if run.fake_italic { Affine::new([1.0, 0.0, -0.2, 1.0, 0.0, 0.0]) } else { Affine::IDENTITY };
+        let scale = run.glyph_scale();
         for (gid, gx, gy) in &run.glyphs {
             let path = crate::glyph(&run.face, *gid);
             if path.elements().is_empty() {
@@ -248,7 +247,7 @@ pub fn text_outline(rctx: &Ctx, s: &Shape, m: Affine) -> (kurbo::BezPath, Option
             if first.is_none() && run.color.a > 0 {
                 first = Some(run.color);
             }
-            let at = m * crate::glyph_place(run, *gid, *gx, *gy) * skew * Affine::scale(k);
+            let at = m * crate::glyph_place(run, *gid, *gx, *gy) * scale;
             out.extend(path.elements().iter().map(|e| at * *e));
         }
     }

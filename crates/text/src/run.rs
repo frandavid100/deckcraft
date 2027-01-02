@@ -15,6 +15,9 @@ pub struct GlyphRun {
     pub fake_bold: bool,
     /// Slant because the family has no italic face.
     pub fake_italic: bool,
+    /// How much wider than designed the glyphs are drawn: 1, unless `face` stands in for a missing
+    /// font of another width.
+    pub stretch: f64,
     pub outline: Option<(Rgba, f64)>,
     /// Paragraph and character range this run covers (for hyperlinks, selection colours).
     pub para: usize,
@@ -36,13 +39,21 @@ pub struct GlyphRun {
 pub const UPRIGHT_CENTRE: f64 = 0.38;
 
 impl GlyphRun {
+    /// From font units (y up, as in the font's outlines already turned over) to points around a
+    /// glyph's origin: the size, the width of a stand-in and a made-up slant.
+    pub fn glyph_scale(&self) -> deckcraft_geom::Affine {
+        let k = self.size / self.face.upem.max(1.0);
+        let slant = if self.fake_italic { -0.2 } else { 0.0 };
+        deckcraft_geom::Affine::new([k * self.stretch, 0.0, slant * k, k, 0.0, 0.0])
+    }
+
     /// The point an upright glyph at pen position (`x`, `y`) turns about: the centre of its em box,
     /// `advance` wide (`None` when the run is not upright).
     pub fn upright_centre(&self, gid: u32, x: f64, y: f64) -> Option<(f64, f64)> {
         if !self.upright {
             return None;
         }
-        let adv = self.face.advance(gid) * self.size / self.face.upem.max(1.0);
+        let adv = self.face.advance(gid) * self.stretch * self.size / self.face.upem.max(1.0);
         Some((x + adv / 2.0, y - self.size * UPRIGHT_CENTRE))
     }
 }

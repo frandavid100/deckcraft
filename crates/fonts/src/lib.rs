@@ -14,6 +14,7 @@ mod fallback;
 mod fontdb;
 pub mod script;
 mod shape;
+mod stand_in;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use bitmap::{Edge, GlyphPicture};
